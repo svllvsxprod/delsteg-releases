@@ -545,6 +545,10 @@ jobs:
             {"server":"Адрес сервера","continue":"Продолжить","login":"Логин","password":"Пароль",
             "code":"Код из приложения","enter":"Войти","remember":"Запомнить на этом компьютере",
             "projects":"Проекты","tasks":"К задачам","task":"Задача","copy":"Копировать ссылку",
+            "vault":"Доступы","setup":"Первичная настройка хранилища","one":"Мастер-фраза от 14 символов",
+            "two":"Повторите фразу","create":"Создать для команды","phrase":"Мастер-фраза","unlock":"Разблокировать",
+            "lock":"Заблокировать","add":"Добавить доступ","title":"Название","save":"Сохранить в общем хранилище",
+            "show":"Показать","hide":"Скрыть","wrong":"Проверьте мастер-фразу и целостность хранилища.",
             "inbox":"Входящие","comment":"К комментарию","browser":"Открыть в браузере","exit":"Выйти"}
           PREVIOUS: ${{ inputs.previous }}
         shell: powershell
@@ -561,6 +565,8 @@ jobs:
           if ((Test-Path $state) -or (Test-Path $app)) { throw 'Expected no previous login or installation' }
           $null=New-Item -ItemType Directory $work
           Set-Location $work
+          $env:PHRASE=[guid]::NewGuid().ToString('N')
+          $env:SECRET=[guid]::NewGuid().ToString('N')
           $env:PASS=[guid]::NewGuid().ToString('N')
           $env:CODE=[string](Get-Random -Minimum 100000 -Maximum 999999)
           @'
@@ -568,7 +574,7 @@ jobs:
           const fs=require('node:fs'), https=require('node:https'), crypto=require('node:crypto');
           const random=()=>crypto.randomBytes(24).toString('hex');
           const {PASS,CODE}=process.env;
-          let token='',origin='',read=false;
+          let token='',origin='',read=false,config=null,records=[];
           const mark=name=>fs.appendFileSync('events',name+'\n');
           const guest={requiresSecondFactor:true};
           const account={user:'Sample',users:['Sample','Peer'],sessionBinding:random()};
@@ -621,6 +627,23 @@ jobs:
               }
               if(!authenticated)return send({},401);
               switch(path){
+                case '/api/vault/config':return send({config});
+                case '/api/vault':return send({config,records});
+                case '/api/vault/setup':
+                case '/api/vault/records': {
+                  let raw='';for await (const part of req) raw+=part;
+                  const data=JSON.parse(raw);
+                  if ([process.env.PHRASE,process.env.SECRET,'Synthetic locker'].some(s=>raw.includes(s))) {
+                    mark('vault-leak');return send({},400);
+                  }
+                  if(path.endsWith('/setup') && data.wrappedKey && data.iv && data.salt && !config) {
+                    config=data;mark('setup');return send({});
+                  }
+                  if(path.endsWith('/records') && data.id && data.iv && data.ciphertext && Object.keys(data).length===3) {
+                    records=[{...data,revision:1}];mark('sealed');return send({});
+                  }
+                  return send({},400);
+                }
                 case '/api/logout':token='';mark('revoked');return send({});
                 case '/api/tracker/workspace':mark('workspace');return send(workspace);
                 case '/api/tracker/overview':mark('home');return send(overview);
@@ -688,13 +711,16 @@ jobs:
           function Credentials($code) {
             Fill $labels.login 'Sample'
             Fill $labels.code $code
-            $box=Find-Item $labels.password 'Edit'
+            Secret-Input $labels.password $password
+          }
+          function Secret-Input($name,$value) {
+            $box=Find-Item $name 'Edit'
             if (!$box.Current.IsPassword) { throw 'Password field is not protected' }
             $null=(New-Object -ComObject WScript.Shell).AppActivate($proc.Id)
             $box.SetFocus()
             Start-Sleep -Milliseconds 300
             if (!$box.Current.HasKeyboardFocus) { throw 'No focus on the synthetic password field' }
-            [Windows.Forms.SendKeys]::SendWait($env:PASS)
+            [Windows.Forms.SendKeys]::SendWait($value)
           }
           function Remember {
             $remember=Find-Item $labels.remember 'CheckBox'
@@ -709,7 +735,7 @@ jobs:
               $bytes=[IO.File]::ReadAllBytes($f.FullName)
               foreach ($enc in @([Text.Encoding]::UTF8,[Text.Encoding]::Unicode)) {
                 $text=$enc.GetString($bytes)
-                if ($text.Contains($env:PASS)) { throw 'Plaintext password in app profile' }
+                if ($text.Contains($password) -or $text.Contains($master) -or $text.Contains($sample)) { throw 'Plaintext password in app profile' }
                 foreach ($m in [regex]::Matches($text,'[0-9a-f]{48}')) {
                   $hex=[BitConverter]::ToString($sha.ComputeHash([Text.Encoding]::ASCII.GetBytes($m.Value))).Replace('-','')
                   if ($hex -eq (Get-Content cookie-hash)) { throw 'Plaintext session in app profile' }
@@ -719,11 +745,14 @@ jobs:
             Write-Host 'DPAPI provider header present. Neither the synthetic password nor the session token was found as plaintext in the app profile.'
           }
           try {
-            # Trust only this short-lived localhost leaf in the disposable user's profile.
+            # Ephemeral hosted VM only. Trust a short-lived non-CA localhost leaf, remove it in finally.
             $cert=New-SelfSignedCertificate -DnsName localhost -CertStoreLocation Cert:\CurrentUser\My -KeyExportPolicy Exportable -NotAfter (Get-Date).AddHours(1) -TextExtension @('2.5.29.19={critical}{text}ca=0')
             [IO.File]::WriteAllBytes((Join-Path $work 'local.pfx'),$cert.Export([Security.Cryptography.X509Certificates.X509ContentType]::Pfx,''))
+            $password=$env:PASS; $otp=$env:CODE; $master=$env:PHRASE; $sample=$env:SECRET
             $server=Start-Process node -ArgumentList 'fixture.cjs' -WorkingDirectory $work -WindowStyle Hidden -PassThru
+            Remove-Item Env:PASS,Env:CODE,Env:PHRASE,Env:SECRET
             for ($i=0;$i -lt 60 -and !(Test-Path ready);$i++) { Start-Sleep -Milliseconds 250 }
+            if ($server.HasExited) { throw 'Loopback fixture did not start' }
             $origins=Get-Content ready
             Remove-Item local.pfx
             $setup=Start-Process (Join-Path $env:RUNNER_TEMP 'setup.exe') -ArgumentList '/S' -PassThru -Wait
@@ -735,7 +764,7 @@ jobs:
             if ((Count-Event guest) -or (Find-Item $labels.login 'Edit' 1)) { throw 'Untrusted endpoint was accepted' }
             $null=Find-Item $labels.server 'Edit'
             Close-App
-            $store=[Security.Cryptography.X509Certificates.X509Store]::new('Root','CurrentUser')
+            $store=[Security.Cryptography.X509Certificates.X509Store]::new('Root','LocalMachine')
             $store.Open('ReadWrite')
             $store.Add([Security.Cryptography.X509Certificates.X509Certificate2]::new($cert.RawData))
             $store.Close()
@@ -748,7 +777,7 @@ jobs:
             Click $labels.enter
             Require-Event rejected
             if (Test-Path $state) { throw 'Rejected login created persisted state' }
-            Credentials $env:CODE
+            Credentials $otp
             Remember
             Click $labels.enter
             Require-Event login
@@ -780,6 +809,37 @@ jobs:
             Require-Event read
             $null=Find-Item $labels.copy
             Write-Host 'Notification detail to linked task and comment route passed'
+            Click $labels.vault
+            Click $labels.setup
+            Secret-Input $labels.one $master
+            Secret-Input $labels.two $master
+            Click $labels.create
+            Require-Event setup
+            Secret-Input $labels.phrase 'intentionallywrongphrase'
+            Click $labels.unlock
+            $null=Find-Item $labels.wrong 'Text'
+            Secret-Input $labels.phrase $master
+            Click $labels.unlock
+            Click $labels.add
+            Fill $labels.title 'Synthetic locker'
+            Secret-Input $labels.password $sample
+            Click $labels.save
+            Require-Event sealed
+            Click $labels.lock
+            Secret-Input $labels.phrase $master
+            Click $labels.unlock
+            Click 'Synthetic locker'
+            $null=Find-Item $labels.show
+            if (Find-Item $sample 'Text' 1) { throw 'Secret shown before reveal' }
+            Click $labels.show
+            if (!(Find-Item $sample 'Text' 1)) { throw 'Encrypted record did not round-trip' }
+            Click $labels.hide
+            Click $labels.lock
+            if (Count-Event vault-leak) { throw 'Vault plaintext reached the fixture' }
+            Check-Storage
+            Write-Host 'Vault creation, wrong phrase rejection, sealed upload, lock, unlock and masked reveal passed'
+            Click ($labels.inbox+'*')
+            Click $labels.comment
             Click $labels.browser
             Start-Sleep -Seconds 5
             if (Count-Event browser-task) { Write-Host 'Default browser reached the exact task route without app credentials' }
@@ -800,7 +860,7 @@ jobs:
             Open-App
             $null=Find-Item $labels.login 'Edit'
             Write-Host 'Logout reached the fixture, removed saved state and returned to sign-in after restart'
-            Credentials $env:CODE
+            Credentials $otp
             Remember
             Click $labels.enter
             Require-Event login 2
@@ -820,7 +880,8 @@ jobs:
             if ($server -and !$server.HasExited) { $server.Kill(); $server.WaitForExit() }
             if ($cert) {
               foreach ($storeName in 'Root','My') {
-                $entry="Cert:\CurrentUser\$storeName\$($cert.Thumbprint)"
+                $location=if ($storeName -eq 'Root') { 'LocalMachine' } else { 'CurrentUser' }
+                $entry="Cert:\$location\$storeName\$($cert.Thumbprint)"
                 if (Test-Path $entry) {
                   if ($storeName -eq 'My') { Remove-Item $entry -DeleteKey } else { Remove-Item $entry }
                 }
