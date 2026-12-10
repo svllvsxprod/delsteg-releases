@@ -68,6 +68,9 @@ jobs:
           if ($LASTEXITCODE) { throw 'Release verification failed' }
 
       - name: Install, open twice, check first-run controls and uninstall
+        env:
+          ADDRESS_LABEL: Адрес сервера
+          CONTINUE_LABEL: Продолжить
         shell: powershell
         run: |
           $ErrorActionPreference = 'Stop'
@@ -137,8 +140,8 @@ jobs:
                   if ($proc.HasExited) { throw "Unexpected exit $($proc.ExitCode)" }
                   if (!$proc.MainWindowHandle -or $proc.MainWindowTitle -cne 'delsteg' -or !$proc.Responding) { continue }
                   $window = [Windows.Automation.AutomationElement]::FromHandle($proc.MainWindowHandle)
-                  $field = Find-Control $window 'Адрес сервера'
-                  $button = Find-Control $window 'Продолжить'
+                  $field = Find-Control $window $env:ADDRESS_LABEL
+                  $button = Find-Control $window $env:CONTINUE_LABEL
                   if ($field -and $button -and $button.Current.IsEnabled -and !$button.Current.IsOffscreen -and !$field.Current.IsOffscreen) { $ready=$true; break }
                 }
                 if (!$ready) { throw 'First-run controls did not appear' }
