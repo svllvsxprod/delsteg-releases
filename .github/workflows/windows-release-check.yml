@@ -114,6 +114,32 @@ jobs:
           using System;
           using System.Runtime.InteropServices;
           public static class WindowImage {
+            // DEVMODEW fields needed to choose an advertised mode on this temporary monitor.
+            [StructLayout(LayoutKind.Explicit, Size=220)] struct Mode {
+              [FieldOffset(68)] public ushort size;
+              [FieldOffset(72)] public uint fields;
+              [FieldOffset(168)] public uint bits;
+              [FieldOffset(172)] public uint width;
+              [FieldOffset(176)] public uint height;
+            }
+            [DllImport("user32.dll")] static extern bool EnumDisplaySettingsW(string device, int index, ref Mode mode);
+            [DllImport("user32.dll")] static extern int ChangeDisplaySettingsW(ref Mode mode,uint flags);
+            public static string TryLargerDesktop() {
+              Mode current=new Mode{size=220};
+              if(!EnumDisplaySettingsW(null,-1,ref current)) return "No display modes available";
+              Mode best=current;
+              for(int i=0;i<4096;i++){
+                Mode next=new Mode{size=220};
+                if(!EnumDisplaySettingsW(null,i,ref next)) break;
+                if(next.bits==32 && next.width<=3840 && next.height<=2160 && next.height>best.height) best=next;
+              }
+              string result="Current desktop "+current.width+"x"+current.height;
+              if(best.height==current.height) return result+", no taller mode advertised";
+              best.fields=0x180000; // width + height only, no persisted setting
+              if(ChangeDisplaySettingsW(ref best,2)!=0) return result+", larger mode unsupported";
+              int status=ChangeDisplaySettingsW(ref best,0);
+              return result+", requested "+best.width+"x"+best.height+", status "+status;
+            }
             [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr hwnd,uint msg,IntPtr w,IntPtr l);
             [DllImport("user32.dll")] public static extern IntPtr GetWindowDpiAwarenessContext(IntPtr hwnd);
             [DllImport("user32.dll")] public static extern int GetAwarenessFromDpiAwarenessContext(IntPtr context);
@@ -267,6 +293,7 @@ jobs:
           function Test-Scales($process,$window) {
             # Only the stock Display settings in this disposable VM. Never fake a DPI
             # message or resample a bitmap and report it as a change in monitor scale.
+            Write-Host ([WindowImage]::TryLargerDesktop())
             try { Start-Process 'ms-settings:display' } catch { Write-Warning 'Windows Display settings unavailable'; return }
             Start-Sleep -Seconds 3
             $scope=[Windows.Automation.TreeScope]::Descendants
@@ -296,13 +323,21 @@ jobs:
               $selection=$combo.GetCurrentPattern([Windows.Automation.SelectionPattern]::Pattern).Current.GetSelection()
               $selected=($selection | ForEach-Object { if ($_.Current.Name -match '^(\d+)%') { $Matches[1] } }) -join ','
               Write-Host "Settings reports $selected percent, Settings window DPI $settingsDpi, app awareness $awareness, app DPI $dpi"
-              if ($dpi -ne 96*$percent/100) { Write-Warning "Requested $percent%, observed $dpi DPI"; continue }
-              [void][WindowImage]::MoveWindow($handle,0,0,[int](460*$dpi/96),[int](720*$dpi/96),$true)
+              if ($settingsDpi -ne 96*$percent/100) { Write-Warning "Display scale $percent% not confirmed"; continue }
+              if (![WindowImage]::MoveWindow($handle,0,0,[int](460*$settingsDpi/96),[int](720*$settingsDpi/96),$true)) { throw 'Scaled resize failed' }
               Start-Sleep -Seconds 1
               $edit=(Find-Control $window $env:ADDRESS_LABEL ([Windows.Automation.ControlType]::Edit)).Current.BoundingRectangle
               $submit=(Find-Control $window $env:CONTINUE_LABEL ([Windows.Automation.ControlType]::Button)).Current.BoundingRectangle
               $bounds=$window.Current.BoundingRectangle
               if (!$bounds.Contains($edit) -or !$bounds.Contains($submit) -or $edit.Bottom -gt $submit.Top) { throw 'Invalid scaled control geometry' }
+              Write-Host "At $percent% display scale, measured window $($bounds.Width)x$($bounds.Height), address $($edit.Width)x$($edit.Height), Continue $($submit.Width)x$($submit.Height)"
+              if ($edit.Width -lt 160 -or $submit.Height -lt 30) { throw 'Undersized scaled controls' }
+              if ($dpi -ne $settingsDpi) {
+                # UI Automation measures screen geometry. PrintWindow can return the
+                # original bitmap in another coordinate space, so never save it here.
+                Write-Warning "Display geometry passed at $percent%. App still renders at $dpi DPI. No native high-DPI screenshot."
+                continue
+              }
               $file=Join-Path $env:RUNNER_TEMP "first-run-scale-$percent.png"
               Capture $handle $window $edit $file
               if (!(Test-Path $file)) { throw 'No safe scaled screenshot' }
