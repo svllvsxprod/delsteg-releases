@@ -7,6 +7,11 @@ on:
         required: true
         type: string
 
+      previous:
+        description: Optional earlier tag for an in-place upgrade (vX.Y.Z)
+        required: false
+        type: string
+
 permissions: {}
 
 jobs:
@@ -19,6 +24,7 @@ jobs:
         shell: pwsh
         env:
           TAG: ${{ inputs.tag }}
+          PREVIOUS: ${{ inputs.previous }}
         run: |
           @'
           const fs = require('node:fs');
@@ -28,8 +34,8 @@ jobs:
           const key = crypto.createPublicKey({format:'der', type:'spki', key:Buffer.from(
             'MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEEcdykg2dnrD3pqHg8e7jkLAU5bD2L+tQ8Z5gn2vnYu+VsFErBJ6ycOGE5s6Piabqw5R+4X6DmccCcNfNJgnCcA==','base64')});
           function check(ok) { if (!ok) throw Error('Release verification failed'); }
-          async function download(name, limit) {
-            let url = new URL('https://github.com/svllvsxprod/delsteg-releases/releases/download/'+TAG+'/'+name);
+          async function download(tag, name, limit) {
+            let url = new URL('https://github.com/svllvsxprod/delsteg-releases/releases/download/'+tag+'/'+name);
             for(let hop=0; hop<5; hop++) {
               check(url.protocol==='https:' && ['github.com','release-assets.githubusercontent.com','objects.githubusercontent.com'].includes(url.host));
               const res = await fetch(url,{redirect:'manual',signal:AbortSignal.timeout(120000)});
@@ -49,26 +55,38 @@ jobs:
             }
             throw Error('Too many redirects');
           }
-          (async()=>{
-            check(/^v(0|[1-9][0-9]{0,8})(\.(0|[1-9][0-9]{0,8})){2}$/.test(TAG));
-            const env=JSON.parse(await download('delsteg-updates.json',262144));
+          async function verify(tag,prefix) {
+            check(/^v(0|[1-9][0-9]{0,8})(\.(0|[1-9][0-9]{0,8})){2}$/.test(tag));
+            const env=JSON.parse(await download(tag,'delsteg-updates.json',262144));
             const bytes=Buffer.from(env.payload,'base64');
             check(crypto.verify('sha256',bytes,key,Buffer.from(env.signature,'base64')));
             const p=JSON.parse(bytes);
-            check(p.schema===1 && 'v'+p.version===TAG && Number.isSafeInteger(p.build) && p.build>0 && p.build<=65535);
+            check(p.schema===1 && 'v'+p.version===tag && Number.isSafeInteger(p.build) && p.build>0 && p.build<=65535);
             const a=p.assets.windows;
             check(a.name==='Delsteg-Windows-x64.exe' && Number.isSafeInteger(a.size) && a.size>0 && a.size<=536870912);
-            const exe=await download(a.name,a.size);
+            const exe=await download(tag,a.name,a.size);
             check(exe.length===a.size && crypto.createHash('sha256').update(exe).digest('hex')===a.sha256);
-            fs.writeFileSync(path.join(RUNNER_TEMP,'setup.exe'),exe,{flag:'wx'});
-            fs.writeFileSync(path.join(RUNNER_TEMP,'version.txt'),p.version+'.'+p.build,{flag:'wx'});
-            console.log(TAG,'build',p.build,'verified SHA-256',a.sha256);
+            fs.writeFileSync(path.join(RUNNER_TEMP,prefix+'setup.exe'),exe,{flag:'wx'});
+            fs.writeFileSync(path.join(RUNNER_TEMP,prefix+'version.txt'),p.version+'.'+p.build,{flag:'wx'});
+            console.log(tag,'build',p.build,'verified SHA-256',a.sha256);
+            return p;
+          }
+          (async()=>{
+            const next=await verify(TAG,'');
+            if (process.env.PREVIOUS) {
+              const old=await verify(process.env.PREVIOUS,'previous-');
+              const a=old.version.split('.').map(Number), b=next.version.split('.').map(Number);
+              const i=a.findIndex((v,index)=>v!==b[index]);
+              check(i>=0 && a[i]<b[i] && old.build<next.build);
+            }
           })().catch(()=>{console.error('Could not fetch or authenticate the requested public release');process.exitCode=1});
           '@ | node
           if ($LASTEXITCODE) { throw 'Release verification failed' }
 
       - name: Install, open twice, check first-run controls and uninstall
         env:
+          PREVIOUS: ${{ inputs.previous }}
+          DARK_LABEL: Тёмная
           ADDRESS_LABEL: Адрес сервера
           CONTINUE_LABEL: Продолжить
         shell: powershell
@@ -80,13 +98,14 @@ jobs:
           using System;
           using System.Runtime.InteropServices;
           public static class WindowImage {
+            [DllImport("user32.dll")] public static extern uint GetDpiForWindow(IntPtr hwnd);
+            [DllImport("user32.dll")] public static extern bool MoveWindow(IntPtr hwnd,int x,int y,int w,int h,bool repaint);
             [DllImport("user32.dll")] public static extern bool PrintWindow(IntPtr hwnd, IntPtr dc, uint flags);
             [DllImport("user32.dll")] public static extern IntPtr SetThreadDpiAwarenessContext(IntPtr context);
           }
           '@
           [void][WindowImage]::SetThreadDpiAwarenessContext([IntPtr](-4))
-          $setup = Join-Path $env:RUNNER_TEMP 'setup.exe'
-          $version = Get-Content (Join-Path $env:RUNNER_TEMP 'version.txt')
+          $theme = Join-Path $env:LOCALAPPDATA 'Delsteg\theme'
           $root = Join-Path $env:LOCALAPPDATA 'Programs\Delsteg'
           $app = Join-Path $root 'app\Delsteg.exe'
           $remove = Join-Path $root 'app\Uninstall.exe'
@@ -100,7 +119,7 @@ jobs:
             $proc = Start-Process -FilePath $exe -ArgumentList '/S' -PassThru -Wait
             if ($proc.ExitCode -ne 0) { throw "Setup returned $($proc.ExitCode)" }
           }
-          function Capture($handle,$window,$field) {
+          function Capture($handle,$window,$field,$file) {
             $bounds = $window.Current.BoundingRectangle
             # Only this new app window. Mask the complete address row before saving.
             if ($field.IsEmpty -or $field.Height -lt 30 -or $field.Width -lt 100 -or !$bounds.Contains($field)) { return }
@@ -117,11 +136,16 @@ jobs:
               try { $ok = [WindowImage]::PrintWindow($handle,$dc,2) } finally { $g.ReleaseHdc($dc) }
               if (!$ok) { return }
               $g.FillRectangle([Drawing.Brushes]::White,[int]($mask.X-$bounds.X),[int]($mask.Y-$bounds.Y),[int]$mask.Width,[int]$mask.Height)
-              $colors = @{}
+              $colors = @{}; $dark=0; $total=0
               for ($y=0;$y -lt $image.Height;$y+=5) {
-                for ($x=0;$x -lt $image.Width;$x+=5) { $colors[$image.GetPixel($x,$y).ToArgb()] = 1 }
+                for ($x=0;$x -lt $image.Width;$x+=5) {
+                  $pixel=$image.GetPixel($x,$y)
+                  $colors[$pixel.ToArgb()]=1; $total++
+                  if ($pixel.R -lt 60 -and $pixel.G -lt 60 -and $pixel.B -lt 60) { $dark++ }
+                }
               }
-              if ($colors.Count -gt 20) { $image.Save($picture,[Drawing.Imaging.ImageFormat]::Png) }
+              if ($env:PREVIOUS -and $dark -lt $total*0.3) { throw 'Restored theme is not dark' }
+              if ($colors.Count -gt 20) { $image.Save($file,[Drawing.Imaging.ImageFormat]::Png) }
             } finally { $g.Dispose(); $image.Dispose() }
           }
           function Find-Control($window,[string]$name,$type) {
@@ -130,16 +154,38 @@ jobs:
               if ($element.Current.ControlType.Id -eq $type.Id) { return $element }
             }
           }
-          if ((Get-Item $setup).VersionInfo.FileVersion -ne $version) { throw 'Wrong installer version' }
-          Install $setup
-          try {
+          function Assert-Theme {
+            if (!(Test-Path -LiteralPath $theme) -or (Get-Content -Raw $theme) -cne 'dark') { throw 'Dark preference missing' }
+          }
+          function Set-Dark($window) {
+            $expandable = [Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::IsExpandCollapsePatternAvailableProperty,$true)
+            $options = $window.FindFirst([Windows.Automation.TreeScope]::Descendants,$expandable)
+            $options.GetCurrentPattern([Windows.Automation.ExpandCollapsePattern]::Pattern).Expand()
+            Start-Sleep -Milliseconds 500
+            $dark = Find-Control $window $env:DARK_LABEL ([Windows.Automation.ControlType]::Button)
+            $dark.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke()
+            for ($i=0;$i -lt 30;$i++) {
+              Start-Sleep -Milliseconds 200
+              if (Test-Path -LiteralPath $theme) { break }
+            }
+            Assert-Theme
+            Write-Host 'Selected the dark theme in the previous version'
+          }
+          function Exercise([string]$prefix) {
+            $prior = $prefix -ne ''
+            $setup = Join-Path $env:RUNNER_TEMP ($prefix+'setup.exe')
+            $version = Get-Content (Join-Path $env:RUNNER_TEMP ($prefix+'version.txt'))
+            if ((Get-Item $setup).VersionInfo.FileVersion -ne $version) { throw 'Wrong installer version' }
+            Install $setup
             foreach ($item in @($app,$remove,$shortcut,$reg)) {
               if (!(Test-Path -LiteralPath $item)) { throw 'Incomplete installation' }
             }
             if ((Get-Item $app).VersionInfo.FileVersion -ne $version) { throw 'Wrong installed version' }
             if ((New-Object -ComObject WScript.Shell).CreateShortcut($shortcut).TargetPath -ne $app) { throw 'Wrong shortcut' }
             Write-Host "Installed delsteg $version"
-            foreach ($attempt in 1,2) {
+            if ($env:PREVIOUS -and !$prior) { Assert-Theme }
+            $launches = if ($prior) { 1 } else { 2 }
+            foreach ($attempt in 1..$launches) {
               $proc = Start-Process -FilePath $app -PassThru
               try {
                 $ready = $false
@@ -155,15 +201,43 @@ jobs:
                 }
                 if (!$ready) { throw 'First-run controls did not appear' }
                 Write-Host "Launch $attempt passed. First-run address field and Continue button are visible."
-                if ($attempt -eq 1) {
+                if ($prior) {
+                  Set-Dark $window
+                } elseif ($env:PREVIOUS) {
+                  $dpi = [WindowImage]::GetDpiForWindow($proc.MainWindowHandle)
+                  if (!$dpi) { throw 'No window DPI' }
+                  $output = $picture
+                  if ($attempt -eq 2) {
+                    $output = Join-Path $env:RUNNER_TEMP 'first-run-narrow.png'
+                    if (![WindowImage]::MoveWindow($proc.MainWindowHandle,0,0,[int](460*$dpi/96),[int](720*$dpi/96),$true)) { throw 'Resize failed' }
+                  }
                   Start-Sleep -Seconds 1
-                  try { Capture $proc.MainWindowHandle $window $field.Current.BoundingRectangle }
+                  $bounds=$window.Current.BoundingRectangle
+                  $edit=$field.Current.BoundingRectangle
+                  $submit=$button.Current.BoundingRectangle
+                  if ($attempt -eq 2 -and $bounds.Width*96/$dpi -gt 500) { throw 'Expected narrow layout' }
+                  foreach ($rect in @($edit,$submit)) {
+                    if (!$bounds.Contains($rect) -or $rect.Width*96/$dpi -lt 160 -or $rect.Height*96/$dpi -lt 30) { throw 'Clipped or undersized control' }
+                  }
+                  if ($edit.Bottom -gt $submit.Top) { throw 'Overlapping controls' }
+                  Write-Host "Window $($bounds.Width)x$($bounds.Height) at $dpi DPI"
+                  Capture $proc.MainWindowHandle $window $edit $output
+                  if (!(Test-Path -LiteralPath $output)) { throw 'No safe screenshot of the upgraded window' }
+                  Assert-Theme
+                } elseif ($attempt -eq 1) {
+                  Start-Sleep -Seconds 1
+                  try { Capture $proc.MainWindowHandle $window $field.Current.BoundingRectangle $picture }
                   catch { Write-Warning 'Window capture unavailable' }
                 }
                 if (!$proc.CloseMainWindow() -or !$proc.WaitForExit(15000) -or $proc.ExitCode -ne 0) { throw 'App failed to close cleanly' }
               } finally { if (!$proc.HasExited) { $proc.Kill(); $proc.WaitForExit() } }
             }
-          } finally { Install $remove }
+          }
+          try {
+            if ($env:PREVIOUS) { Exercise 'previous-' }
+            Exercise ''
+            if ($env:PREVIOUS) { Assert-Theme; Write-Host 'In-place upgrade and theme persistence passed' }
+          } finally { if (Test-Path -LiteralPath $remove) { Install $remove } }
           foreach ($item in @($app,$remove,$shortcut,$reg)) {
             if (Test-Path -LiteralPath $item) { throw 'Uninstall incomplete' }
           }
@@ -174,6 +248,8 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: first-run
-          path: ${{ runner.temp }}/first-run.png
+          path: |
+            ${{ runner.temp }}/first-run.png
+            ${{ runner.temp }}/first-run-narrow.png
           if-no-files-found: warn
           retention-days: 1
