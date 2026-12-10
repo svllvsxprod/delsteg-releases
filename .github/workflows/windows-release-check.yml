@@ -100,16 +100,23 @@ jobs:
             $proc = Start-Process -FilePath $exe -ArgumentList '/S' -PassThru -Wait
             if ($proc.ExitCode -ne 0) { throw "Setup returned $($proc.ExitCode)" }
           }
-          function Capture($handle,$bounds,$field) {
+          function Capture($handle,$window,$field) {
+            $bounds = $window.Current.BoundingRectangle
             # Only this new app window. Mask the complete address row before saving.
-            if ($field.IsEmpty -or $field.Height -lt 10 -or !$bounds.Contains($field)) { return }
+            if ($field.IsEmpty -or $field.Height -lt 30 -or $field.Width -lt 100 -or !$bounds.Contains($field)) { return }
+            $mask = $field
+            $mask.Inflate(4,4)
+            $nodes = $window.FindAll([Windows.Automation.TreeScope]::Descendants,[Windows.Automation.Condition]::TrueCondition)
+            foreach ($node in $nodes) {
+              if ($node.Current.Name -match 'https?://' -and !$mask.Contains($node.Current.BoundingRectangle)) { return }
+            }
             $image = [Drawing.Bitmap]::new([int]$bounds.Width,[int]$bounds.Height)
             $g = [Drawing.Graphics]::FromImage($image)
             try {
               $dc = $g.GetHdc()
               try { $ok = [WindowImage]::PrintWindow($handle,$dc,2) } finally { $g.ReleaseHdc($dc) }
               if (!$ok) { return }
-              $g.FillRectangle([Drawing.Brushes]::Gray,0,[int]($field.Y-$bounds.Y)-16,$image.Width,[int]$field.Height+32)
+              $g.FillRectangle([Drawing.Brushes]::White,[int]($mask.X-$bounds.X),[int]($mask.Y-$bounds.Y),[int]$mask.Width,[int]$mask.Height)
               $colors = @{}
               for ($y=0;$y -lt $image.Height;$y+=5) {
                 for ($x=0;$x -lt $image.Width;$x+=5) { $colors[$image.GetPixel($x,$y).ToArgb()] = 1 }
@@ -117,9 +124,11 @@ jobs:
               if ($colors.Count -gt 20) { $image.Save($picture,[Drawing.Imaging.ImageFormat]::Png) }
             } finally { $g.Dispose(); $image.Dispose() }
           }
-          function Find-Control($window,[string]$name) {
+          function Find-Control($window,[string]$name,$type) {
             $match = [Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::NameProperty,$name)
-            return $window.FindFirst([Windows.Automation.TreeScope]::Descendants,$match)
+            foreach ($element in $window.FindAll([Windows.Automation.TreeScope]::Descendants,$match)) {
+              if ($element.Current.ControlType.Id -eq $type.Id) { return $element }
+            }
           }
           if ((Get-Item $setup).VersionInfo.FileVersion -ne $version) { throw 'Wrong installer version' }
           Install $setup
@@ -140,15 +149,15 @@ jobs:
                   if ($proc.HasExited) { throw "Unexpected exit $($proc.ExitCode)" }
                   if (!$proc.MainWindowHandle -or $proc.MainWindowTitle -cne 'delsteg' -or !$proc.Responding) { continue }
                   $window = [Windows.Automation.AutomationElement]::FromHandle($proc.MainWindowHandle)
-                  $field = Find-Control $window $env:ADDRESS_LABEL
-                  $button = Find-Control $window $env:CONTINUE_LABEL
+                  $field = Find-Control $window $env:ADDRESS_LABEL ([Windows.Automation.ControlType]::Edit)
+                  $button = Find-Control $window $env:CONTINUE_LABEL ([Windows.Automation.ControlType]::Button)
                   if ($field -and $button -and $button.Current.IsEnabled -and !$button.Current.IsOffscreen -and !$field.Current.IsOffscreen) { $ready=$true; break }
                 }
                 if (!$ready) { throw 'First-run controls did not appear' }
                 Write-Host "Launch $attempt passed. First-run address field and Continue button are visible."
                 if ($attempt -eq 1) {
                   Start-Sleep -Seconds 1
-                  try { Capture $proc.MainWindowHandle $window.Current.BoundingRectangle $field.Current.BoundingRectangle }
+                  try { Capture $proc.MainWindowHandle $window $field.Current.BoundingRectangle }
                   catch { Write-Warning 'Window capture unavailable' }
                 }
                 if (!$proc.CloseMainWindow() -or !$proc.WaitForExit(15000) -or $proc.ExitCode -ne 0) { throw 'App failed to close cleanly' }
