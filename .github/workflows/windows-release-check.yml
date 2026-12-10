@@ -539,7 +539,7 @@ jobs:
 
       - name: Check isolated sign-in, protected storage and navigation
         if: inputs.session
-        timeout-minutes: 5
+        timeout-minutes: 8
         env:
           LABELS: >-
             {"server":"Адрес сервера","continue":"Продолжить","login":"Логин","password":"Пароль",
@@ -621,6 +621,8 @@ jobs:
               if(req.method!=='GET' && req.headers.origin!==origin)return send({},403);
               const authenticated=token && cookie==='__Host-hub_session='+token;
               if(path==='/api/session'){
+                if(authenticated && fs.existsSync('disconnect')){mark('disconnected');return req.socket.destroy()}
+                if(authenticated && fs.existsSync('expire')){token='';mark('expired');return send(guest)}
                 mark(authenticated?'restored':'guest');
                 return send(authenticated?account:guest);
               }
@@ -743,6 +745,16 @@ jobs:
               Start-Sleep -Milliseconds 100
             }
             throw 'Copy did not reach the clipboard'
+          }
+          function Reveal-Record {
+            Secret-Input $labels.phrase $master
+            Click $labels.unlock
+            Click 'Synthetic locker'
+            Click $labels.show
+            $null=Find-Item $sample 'Text'
+          }
+          function Check-Hidden {
+            if ((Find-Item $sample 'Text' 1) -or (Find-Item $labels.hide 'Button' 1)) { throw 'Revealed record remained visible' }
           }
           function Check-Storage {
             $blob=[IO.File]::ReadAllBytes($state)
@@ -914,6 +926,29 @@ jobs:
             Click $labels.enter
             Require-Event login 3
             $null=Find-Item $labels.projects
+            Click $labels.vault
+            Reveal-Record
+            $null=New-Item -ItemType File disconnect
+            $null=Find-Item $labels.phrase 'Edit' 260
+            Require-Event disconnected
+            Check-Hidden
+            if (!(Test-Path $state)) { throw 'Temporary disconnection erased the remembered session' }
+            Remove-Item disconnect
+            Reveal-Record
+            Write-Host 'Connection loss hid the revealed secret. Reconnection accepted the master phrase in the same account.'
+            $null=New-Item -ItemType File expire
+            $null=Find-Item $labels.server 'Edit' 260
+            Require-Event expired
+            Check-Hidden
+            if (Test-Path $state) { throw 'Remote revocation retained the saved session' }
+            Remove-Item expire
+            Click $labels.continue
+            Credentials $otp
+            Remember
+            Click $labels.enter
+            Require-Event login 4
+            $null=Find-Item $labels.projects
+            Write-Host 'Remote revocation removed the revealed secret and saved session. Re-entry required a new login.'
             Close-App
             if (!(Test-Path $state)) { throw 'Second remembered session not saved' }
             # Simulate a changed server preference while retaining the protected blob.
