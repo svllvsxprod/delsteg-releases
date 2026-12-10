@@ -114,6 +114,23 @@ jobs:
           using System;
           using System.Runtime.InteropServices;
           public static class WindowImage {
+            [StructLayout(LayoutKind.Sequential)] struct Rect { public int left,top,right,bottom; }
+            [StructLayout(LayoutKind.Sequential)] struct MonitorInfo { public int size; public Rect monitor,work; public uint flags; }
+            [DllImport("user32.dll")] static extern IntPtr MonitorFromWindow(IntPtr hwnd,uint flags);
+            [DllImport("user32.dll")] static extern bool GetMonitorInfoW(IntPtr monitor,ref MonitorInfo info);
+            [DllImport("dwmapi.dll")] static extern int DwmGetWindowAttribute(IntPtr hwnd,uint attr,out Rect value,int size);
+            public static bool Fits(IntPtr hwnd) {
+              MonitorInfo info=new MonitorInfo{size=Marshal.SizeOf(typeof(MonitorInfo))};
+              Rect frame;
+              // Extended frame excludes the invisible Windows resize border.
+              if(!GetMonitorInfoW(MonitorFromWindow(hwnd,2),ref info) ||
+                 DwmGetWindowAttribute(hwnd,9,out frame,Marshal.SizeOf(typeof(Rect)))!=0)
+                throw new InvalidOperationException("Cannot measure window and monitor work area");
+              Rect work=info.work;
+              Console.WriteLine("Visible frame [{0},{1},{2},{3}], work area [{4},{5},{6},{7}]",
+                frame.left,frame.top,frame.right,frame.bottom,work.left,work.top,work.right,work.bottom);
+              return frame.left>=work.left && frame.top>=work.top && frame.right<=work.right && frame.bottom<=work.bottom;
+            }
             // DEVMODEW fields needed to choose an advertised mode on this temporary monitor.
             [StructLayout(LayoutKind.Explicit, Size=220)] struct Mode {
               [FieldOffset(68)] public ushort size;
@@ -301,6 +318,7 @@ jobs:
             $desktop=[Windows.Automation.AutomationElement]::RootElement
             $settings=$desktop.FindAll([Windows.Automation.TreeScope]::Children,$all) | Where-Object { $_.Current.Name -eq 'Settings' } | Select-Object -First 1
             if (!$settings) { Write-Warning 'No interactive Display settings on this runner. Higher DPI unverified.'; return }
+            $fitErrors=@()
             foreach ($percent in 125,150,175,200) {
               $combo=$settings.FindAll($scope,$all) | Where-Object { $_.Current.ControlType -eq [Windows.Automation.ControlType]::ComboBox -and ($_.Current.Name -match 'scale|size of text' -or $_.Current.AutomationId -match 'DpiScaling|ScaleFactor') } | Select-Object -First 1
               if (!$combo -or !$combo.Current.IsEnabled) { Write-Warning 'No available Display scale selector'; return }
@@ -324,8 +342,12 @@ jobs:
               $selected=($selection | ForEach-Object { if ($_.Current.Name -match '^(\d+)%') { $Matches[1] } }) -join ','
               Write-Host "Settings reports $selected percent, Settings window DPI $settingsDpi, app awareness $awareness, app DPI $dpi"
               if ($settingsDpi -ne 96*$percent/100) { Write-Warning "Display scale $percent% not confirmed"; continue }
+              Write-Host 'After display scale change'
+              if (![WindowImage]::Fits($handle)) { $fitErrors+="automatic $percent%" }
               if (![WindowImage]::MoveWindow($handle,0,0,[int](460*$settingsDpi/96),[int](720*$settingsDpi/96),$true)) { throw 'Scaled resize failed' }
               Start-Sleep -Seconds 1
+              Write-Host 'After requesting narrow window'
+              if (![WindowImage]::Fits($handle)) { $fitErrors+="narrow $percent%" }
               $edit=(Find-Control $window $env:ADDRESS_LABEL ([Windows.Automation.ControlType]::Edit)).Current.BoundingRectangle
               $submit=(Find-Control $window $env:CONTINUE_LABEL ([Windows.Automation.ControlType]::Button)).Current.BoundingRectangle
               $bounds=$window.Current.BoundingRectangle
@@ -343,6 +365,7 @@ jobs:
               if (!(Test-Path $file)) { throw 'No safe scaled screenshot' }
               Write-Host "Verified actual window DPI $dpi ($percent%)"
             }
+            if ($fitErrors.Count) { throw "Window exceeds monitor work area: $fitErrors" }
           }
           function Exercise([string]$prefix) {
             $prior = $prefix -ne ''
