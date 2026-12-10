@@ -7,8 +7,8 @@ on:
         required: true
         type: string
 
-      draft_assets:
-        description: Optional draft manifest and installer numeric asset IDs separated by a comma. Skips the Latest download check.
+      candidate_tag:
+        description: Optional public prerelease tag containing the signed candidate. Skips the Latest download check.
         required: false
         type: string
 
@@ -47,8 +47,7 @@ jobs:
       - name: Verify the release with the pinned P-256 key
         shell: pwsh
         env:
-          DRAFT_ASSETS: ${{ inputs.draft_assets }}
-          GH_TOKEN: ${{ github.token }}
+          CANDIDATE_TAG: ${{ inputs.candidate_tag }}
           TAG: ${{ inputs.tag }}
           PREVIOUS: ${{ inputs.previous }}
         run: |
@@ -61,18 +60,12 @@ jobs:
             'MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEEcdykg2dnrD3pqHg8e7jkLAU5bD2L+tQ8Z5gn2vnYu+VsFErBJ6ycOGE5s6Piabqw5R+4X6DmccCcNfNJgnCcA==','base64')});
           function check(ok) { if (!ok) throw Error('Release verification failed'); }
           async function download(tag, name, limit) {
-            let url = new URL('https://github.com/svllvsxprod/delsteg-releases/releases/download/'+tag+'/'+name);
-            const draft = tag===TAG && process.env.DRAFT_ASSETS;
-            if(draft){
-              check(/^[1-9][0-9]{0,18},[1-9][0-9]{0,18}$/.test(draft));
-              const id=draft.split(',')[name==='delsteg-updates.json'?0:1];
-              url=new URL('https://api.github.com/repos/svllvsxprod/delsteg-releases/releases/assets/'+id);
-            }
+            const release = tag===TAG && process.env.CANDIDATE_TAG || tag;
+            check(/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,90}$/.test(release));
+            let url = new URL('https://github.com/svllvsxprod/delsteg-releases/releases/download/'+release+'/'+name);
             for(let hop=0; hop<5; hop++) {
-              const auth=draft && !hop;
-              check(url.protocol==='https:' && (auth?url.host==='api.github.com':['github.com','release-assets.githubusercontent.com','objects.githubusercontent.com'].includes(url.host)));
-              const headers=auth?{Authorization:'Bearer '+process.env.GH_TOKEN,Accept:'application/octet-stream'}:{};
-              const res = await fetch(url,{headers,redirect:'manual',signal:AbortSignal.timeout(240000)});
+              check(url.protocol==='https:' && ['github.com','release-assets.githubusercontent.com','objects.githubusercontent.com'].includes(url.host));
+              const res = await fetch(url,{redirect:'manual',signal:AbortSignal.timeout(240000)});
               if ([301,302,303,307,308].includes(res.status)) {
                 url = new URL(res.headers.get('location'),url);
                 await res.body?.cancel();
@@ -122,7 +115,7 @@ jobs:
       - name: Install, open twice, check first-run controls and uninstall
         env:
           PREVIOUS: ${{ inputs.previous }}
-          DRAFT_ASSETS: ${{ inputs.draft_assets }}
+          CANDIDATE_TAG: ${{ inputs.candidate_tag }}
           CLIENT: ${{ inputs.client }}
           STRICT_EXTERNAL_RESIZE: ${{ inputs.strict_external_resize }}
           TARGET_TAG: ${{ inputs.tag }}
@@ -490,7 +483,7 @@ jobs:
                 Write-Host "Launch $attempt passed. First-run address field and Continue button are visible."
                 if ($prior) {
                   Set-Dark $window
-                  if ($client -and !$env:DRAFT_ASSETS) {
+                  if ($client -and !$env:CANDIDATE_TAG) {
                     try { Test-Download $window $proc }
                     catch {
                       $script:downloadFailed=$true
