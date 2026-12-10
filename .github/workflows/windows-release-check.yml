@@ -823,11 +823,12 @@ jobs:
             $null=Find-Item $labels.wrong 'Text'
             Secret-Input $labels.phrase $master
             Click $labels.unlock
-            Click $labels.add
+            Click ('*'+$labels.add)
             Fill $labels.title 'Synthetic locker'
             Secret-Input $labels.password $sample
             Click $labels.save
             Require-Event sealed
+            Write-Host 'Encrypted record reached the isolated service'
             Click $labels.lock
             Secret-Input $labels.phrase $master
             Click $labels.unlock
