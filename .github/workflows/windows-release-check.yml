@@ -3,8 +3,13 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: Published delsteg tag (vX.Y.Z)
+        description: Target delsteg tag (vX.Y.Z)
         required: true
+        type: string
+
+      draft_assets:
+        description: Optional draft manifest and installer numeric asset IDs separated by a comma. Skips the Latest download check.
+        required: false
         type: string
 
       previous:
@@ -30,7 +35,8 @@ on:
         default: false
         type: boolean
 
-permissions: {}
+permissions:
+  contents: read
 
 jobs:
   windows:
@@ -38,9 +44,11 @@ jobs:
     runs-on: windows-2025
     timeout-minutes: 12
     steps:
-      - name: Verify the public release with the pinned P-256 key
+      - name: Verify the release with the pinned P-256 key
         shell: pwsh
         env:
+          DRAFT_ASSETS: ${{ inputs.draft_assets }}
+          GH_TOKEN: ${{ github.token }}
           TAG: ${{ inputs.tag }}
           PREVIOUS: ${{ inputs.previous }}
         run: |
@@ -54,9 +62,17 @@ jobs:
           function check(ok) { if (!ok) throw Error('Release verification failed'); }
           async function download(tag, name, limit) {
             let url = new URL('https://github.com/svllvsxprod/delsteg-releases/releases/download/'+tag+'/'+name);
+            const draft = tag===TAG && process.env.DRAFT_ASSETS;
+            if(draft){
+              check(/^[1-9][0-9]{0,18},[1-9][0-9]{0,18}$/.test(draft));
+              const id=draft.split(',')[name==='delsteg-updates.json'?0:1];
+              url=new URL('https://api.github.com/repos/svllvsxprod/delsteg-releases/releases/assets/'+id);
+            }
             for(let hop=0; hop<5; hop++) {
-              check(url.protocol==='https:' && ['github.com','release-assets.githubusercontent.com','objects.githubusercontent.com'].includes(url.host));
-              const res = await fetch(url,{redirect:'manual',signal:AbortSignal.timeout(240000)});
+              const auth=draft && !hop;
+              check(url.protocol==='https:' && (auth?url.host==='api.github.com':['github.com','release-assets.githubusercontent.com','objects.githubusercontent.com'].includes(url.host)));
+              const headers=auth?{Authorization:'Bearer '+process.env.GH_TOKEN,Accept:'application/octet-stream'}:{};
+              const res = await fetch(url,{headers,redirect:'manual',signal:AbortSignal.timeout(240000)});
               if ([301,302,303,307,308].includes(res.status)) {
                 url = new URL(res.headers.get('location'),url);
                 await res.body?.cancel();
@@ -99,13 +115,14 @@ jobs:
               const i=a.findIndex((v,index)=>v!==b[index]);
               check(i>=0 && a[i]<b[i] && old.build<next.build);
             }
-          })().catch(error=>{console.error(error.name==='TimeoutError'?'Public download timed out':'Could not fetch or authenticate the requested public release');process.exitCode=1});
+          })().catch(error=>{console.error(error.name==='TimeoutError'?'Public download timed out':'Could not fetch or authenticate the requested release');process.exitCode=1});
           '@ | node
           if ($LASTEXITCODE) { throw 'Release verification failed' }
 
       - name: Install, open twice, check first-run controls and uninstall
         env:
           PREVIOUS: ${{ inputs.previous }}
+          DRAFT_ASSETS: ${{ inputs.draft_assets }}
           CLIENT: ${{ inputs.client }}
           STRICT_EXTERNAL_RESIZE: ${{ inputs.strict_external_resize }}
           TARGET_TAG: ${{ inputs.tag }}
@@ -329,17 +346,17 @@ jobs:
             # Only the stock Display settings in this disposable VM. Never fake a DPI
             # message or resample a bitmap and report it as a change in monitor scale.
             Write-Host ([WindowImage]::TryLargerDesktop())
-            try { Start-Process 'ms-settings:display' } catch { Write-Warning 'Windows Display settings unavailable'; return }
+            try { Start-Process 'ms-settings:display' } catch { if ($env:STRICT_EXTERNAL_RESIZE -ne 'false') { throw 'Windows Display settings unavailable' }; Write-Warning 'Windows Display settings unavailable'; return }
             Start-Sleep -Seconds 3
             $scope=[Windows.Automation.TreeScope]::Descendants
             $all=[Windows.Automation.Condition]::TrueCondition
             $desktop=[Windows.Automation.AutomationElement]::RootElement
             $settings=$desktop.FindAll([Windows.Automation.TreeScope]::Children,$all) | Where-Object { $_.Current.Name -eq 'Settings' } | Select-Object -First 1
-            if (!$settings) { Write-Warning 'No interactive Display settings on this runner. Higher DPI unverified.'; return }
-            $fitErrors=@(); $forcedErrors=@(); $oversized=$false
+            if (!$settings) { if ($env:STRICT_EXTERNAL_RESIZE -ne 'false') { throw 'No interactive Display settings on this runner. Higher DPI unverified.' }; Write-Warning 'No interactive Display settings on this runner. Higher DPI unverified.'; return }
+            $verifiedForced=@(); $fitErrors=@(); $forcedErrors=@(); $oversized=$false
             foreach ($percent in 125,150,175,200) {
               $combo=$settings.FindAll($scope,$all) | Where-Object { $_.Current.ControlType -eq [Windows.Automation.ControlType]::ComboBox -and ($_.Current.Name -match 'scale|size of text' -or $_.Current.AutomationId -match 'DpiScaling|ScaleFactor') } | Select-Object -First 1
-              if (!$combo -or !$combo.Current.IsEnabled) { Write-Warning 'No available Display scale selector'; return }
+              if (!$combo -or !$combo.Current.IsEnabled) { if ($env:STRICT_EXTERNAL_RESIZE -ne 'false') { throw 'No available Display scale selector' }; Write-Warning 'No available Display scale selector'; return }
               $expand=$combo.GetCurrentPattern([Windows.Automation.ExpandCollapsePattern]::Pattern)
               $expand.Expand()
               Start-Sleep -Milliseconds 400
@@ -395,6 +412,7 @@ jobs:
               $file=Join-Path $env:RUNNER_TEMP "first-run-scale-$percent.png"
               Capture $handle $window $edit $file
               if (!(Test-Path $file)) { throw 'No safe scaled screenshot' }
+              if ($requested -gt $workHeight) { $verifiedForced+=$percent }
               Write-Host "Verified actual window DPI $dpi ($percent%)"
             }
             if ($oversized) {
@@ -405,6 +423,7 @@ jobs:
               Start-Sleep -Seconds 1
               $before=[WindowImage]::Fits($handle)
               Write-Host "Before restart after forced oversize: fits=$before"
+              if (!$before) { $forcedErrors+="before restart" }
               if (!$process.CloseMainWindow() -or !$process.WaitForExit(15000) -or $process.ExitCode -ne 0) { throw 'Could not close oversized app' }
               $fresh=Start-Process -FilePath $app -PassThru
               try {
@@ -431,6 +450,7 @@ jobs:
                 if (!$fresh.CloseMainWindow() -or !$fresh.WaitForExit(15000) -or $fresh.ExitCode -ne 0) { throw 'Restarted app failed to close' }
               } finally { if (!$fresh.HasExited) { $fresh.Kill(); $fresh.WaitForExit() } }
             }
+            if ($env:STRICT_EXTERNAL_RESIZE -ne 'false' -and (175 -notin $verifiedForced -or 200 -notin $verifiedForced)) { throw 'Both forced resizes at native 175% and 200% must run' }
             if ($fitErrors.Count) { throw "Window exceeds monitor work area: $fitErrors" }
             if ($forcedErrors.Count) {
               $issue="External MoveWindow larger than the desktop exceeded the work area at $forcedErrors."
@@ -470,7 +490,7 @@ jobs:
                 Write-Host "Launch $attempt passed. First-run address field and Continue button are visible."
                 if ($prior) {
                   Set-Dark $window
-                  if ($client) {
+                  if ($client -and !$env:DRAFT_ASSETS) {
                     try { Test-Download $window $proc }
                     catch {
                       $script:downloadFailed=$true
