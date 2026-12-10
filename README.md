@@ -4,19 +4,15 @@
   <strong>Проекты, задачи и работа с заказчиками в одном пространстве команды</strong>
 </p>
 
-<p align="center">
-  <a href="https://github.com/svllvsxprod/delsteg-releases/releases/latest"><strong>Скачать последнюю версию</strong></a>
-  &nbsp; · &nbsp;
-  <a href="https://github.com/svllvsxprod/delsteg-releases/releases">Все версии и список изменений</a>
-</p>
+Первый комплект установщиков готовится к публикации. После проверки файлы появятся в [GitHub Releases](https://github.com/svllvsxprod/delsteg-releases/releases).
 
 ## Выберите устройство
 
 | Платформа | Как получить Delsteg |
 | --- | --- |
-| Android 9 и новее | [Скачать APK](https://github.com/svllvsxprod/delsteg-releases/releases/latest/download/Delsteg-Android.apk) |
-| Windows x64 | [Скачать установщик EXE](https://github.com/svllvsxprod/delsteg-releases/releases/latest/download/Delsteg-Windows-x64.exe) |
-| macOS | Пока доступна веб-версия. Публичный DMG появится после подписания и нотариализации. |
+| Android 9 и новее | Готовится APK |
+| Windows x64 | Готовится установщик EXE |
+| macOS | Пока доступна веб-версия. Публичный DMG появится после нотариализации. |
 | iPhone и iPad | Откройте адрес команды в Safari и добавьте Delsteg на экран «Домой». |
 | Браузер | Откройте адрес команды. При желании установите веб-приложение (PWA). |
 
@@ -75,7 +71,5 @@
 ## Обновления
 
 Приложения с прямой установкой проверяют наличие новых выпусков и запрашивают подтверждение перед установкой. Для ручной проверки выберите **«Проверить обновления»**. Веб-версию обновляет администратор сервера.
-
-Если прямая ссылка не открывается, посмотрите раздел **Assets** на [странице последнего выпуска](https://github.com/svllvsxprod/delsteg-releases/releases/latest). Там перечислены доступные для этой версии файлы. Предыдущие сборки и описания изменений собраны [в истории выпусков](https://github.com/svllvsxprod/delsteg-releases/releases).
 
 Не публикуйте пароли, коды входа, мастер-фразы и снимки рабочего пространства в открытых обсуждениях.
