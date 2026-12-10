@@ -548,7 +548,7 @@ jobs:
             "vault":"Доступы","setup":"Первичная настройка хранилища","one":"Мастер-фраза от 14 символов",
             "two":"Повторите фразу","create":"Создать для команды","phrase":"Мастер-фраза","unlock":"Разблокировать",
             "lock":"Заблокировать","add":"Добавить доступ","title":"Название","save":"Сохранить в общем хранилище",
-            "show":"Показать","hide":"Скрыть","wrong":"Проверьте мастер-фразу и целостность хранилища.",
+            "copySecret":"Скопировать","show":"Показать","hide":"Скрыть","wrong":"Проверьте мастер-фразу и целостность хранилища.",
             "home":"Главная","notice":"Открыть уведомление","inbox":"Входящие","comment":"К комментарию","browser":"Открыть в браузере","exit":"Выйти"}
           PREVIOUS: ${{ inputs.previous }}
         shell: powershell
@@ -556,6 +556,14 @@ jobs:
           $ErrorActionPreference='Stop'
           if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or $env:PREVIOUS) { throw 'Run session checks separately in a fresh hosted profile' }
           Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes,WindowsBase,System.Windows.Forms
+          Add-Type @'
+          using System;
+          using System.Runtime.InteropServices;
+          public static class FocusProbe {
+            [DllImport("user32.dll")] public static extern bool ShowWindowAsync(IntPtr handle,int mode);
+            [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr handle);
+          }
+          '@
           $labels=$env:LABELS | ConvertFrom-Json
           $work=Join-Path $env:RUNNER_TEMP ([guid]::NewGuid().ToString('N'))
           $profileDir=Join-Path $env:LOCALAPPDATA 'Delsteg'
@@ -838,7 +846,25 @@ jobs:
             Click $labels.show
             if (!(Find-Item $sample 'Text' 1)) { throw 'Encrypted record did not round-trip' }
             Click $labels.hide
-            Click $labels.lock
+            Click $labels.copySecret
+            if ([Windows.Forms.Clipboard]::GetText() -cne $sample) { throw 'Private clipboard copy failed' }
+            for ($i=0;$i -lt 42 -and [Windows.Forms.Clipboard]::GetText() -ceq $sample;$i++) { Start-Sleep -Seconds 1 }
+            if ([Windows.Forms.Clipboard]::GetText()) { throw 'Private clipboard was not cleared' }
+            Click $labels.copySecret
+            if ([Windows.Forms.Clipboard]::GetText() -cne $sample) { throw 'Second clipboard copy failed' }
+            [Windows.Forms.Clipboard]::SetText('replacement from the test user')
+            Start-Sleep -Seconds 33
+            if ([Windows.Forms.Clipboard]::GetText() -cne 'replacement from the test user') { throw 'Clipboard replacement was lost' }
+            [Windows.Forms.Clipboard]::Clear()
+            Write-Host 'Private clipboard expired and a subsequent user copy was preserved'
+            $handle=$proc.MainWindowHandle
+            [void][FocusProbe]::ShowWindowAsync($handle,6)
+            Start-Sleep -Seconds 1
+            if (![FocusProbe]::IsIconic($handle)) { throw 'Could not minimize the vault window' }
+            [void][FocusProbe]::ShowWindowAsync($handle,9)
+            $null=Find-Item $labels.phrase 'Edit'
+            if (Find-Item $labels.show 'Button' 1) { throw 'Vault remained accessible after losing focus' }
+            Write-Host 'Minimize and restore required the master phrase again'
             if (Count-Event vault-leak) { throw 'Vault plaintext reached the fixture' }
             Check-Storage
             Write-Host 'Vault creation, wrong phrase rejection, sealed upload, lock, unlock and masked reveal passed'
@@ -846,9 +872,8 @@ jobs:
             Click $labels.tasks
             Click $task
             Click $labels.browser
-            Start-Sleep -Seconds 5
-            if (Count-Event browser-task) { Write-Host 'Default browser reached the exact task route without app credentials' }
-            else { Write-Warning 'Default browser arrival unverified' }
+            Require-Event browser-task
+            Write-Host 'Default browser reached the exact task route without app credentials'
             Click $labels.projects
             $expandable=[Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::IsExpandCollapsePatternAvailableProperty,$true)
             foreach ($item in $window.FindAll([Windows.Automation.TreeScope]::Descendants,$expandable)) {
@@ -866,9 +891,18 @@ jobs:
             $null=Find-Item $labels.login 'Edit'
             Write-Host 'Logout reached the fixture, removed saved state and returned to sign-in after restart'
             Credentials $otp
-            Remember
             Click $labels.enter
             Require-Event login 2
+            $null=Find-Item $labels.projects
+            Close-App
+            if (Test-Path $state) { throw 'Opt-out still saved a session' }
+            Open-App
+            $null=Find-Item $labels.login 'Edit'
+            Write-Host 'Without Remember, no session was saved and restart required sign-in'
+            Credentials $otp
+            Remember
+            Click $labels.enter
+            Require-Event login 3
             $null=Find-Item $labels.projects
             Close-App
             if (!(Test-Path $state)) { throw 'Second remembered session not saved' }
@@ -892,6 +926,7 @@ jobs:
                 }
               }
             }
+            if ($cert -and (Test-Path "Cert:\LocalMachine\Root\$($cert.Thumbprint)")) { throw 'Temporary trust was not removed' }
             if (Test-Path $remove) {
               $cleanup=Start-Process $remove -ArgumentList '/S' -PassThru -Wait
               if ($cleanup.ExitCode) { throw 'Uninstall failed' }
