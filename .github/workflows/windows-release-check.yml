@@ -114,6 +114,9 @@ jobs:
           using System;
           using System.Runtime.InteropServices;
           public static class WindowImage {
+            [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr hwnd,uint msg,IntPtr w,IntPtr l);
+            [DllImport("user32.dll")] public static extern IntPtr GetWindowDpiAwarenessContext(IntPtr hwnd);
+            [DllImport("user32.dll")] public static extern int GetAwarenessFromDpiAwarenessContext(IntPtr context);
             [DllImport("user32.dll")] public static extern IntPtr GetLastActivePopup(IntPtr owner);
             [DllImport("user32.dll")] public static extern IntPtr GetDlgItem(IntPtr dialog,int id);
             [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr hwnd);
@@ -235,8 +238,9 @@ jobs:
             # Decline at the application prompt. Leave OS security prompts untouched.
             $cancel=[WindowImage]::GetDlgItem($popup,7)
             if (!$cancel) { throw 'Missing standard No button' }
-            $no=[Windows.Automation.AutomationElement]::FromHandle($cancel)
-            $no.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke()
+            Write-Host "Verified staged SHA-256 $digest, Internet zone and owned confirmation"
+            # BM_CLICK on the standard IDNO button in this exact owned message box.
+            if (![WindowImage]::PostMessage($cancel,0x00F5,[IntPtr]::Zero,[IntPtr]::Zero)) { throw 'Could not decline update' }
             for ($i=0;$i -lt 40 -and (Test-Path $staged[0].FullName);$i++) { Start-Sleep -Milliseconds 250 }
             if (Test-Path $staged[0].FullName) { throw 'Cancelled update left the staged EXE' }
             Write-Host "In-app download SHA-256 $digest, Internet zone, confirmation, cancellation and cleanup passed"
@@ -279,9 +283,19 @@ jobs:
               $choice=$settings.FindAll($scope,$all) | Where-Object { $_.Current.Name -match "^$percent%" -and $_.Current.ControlType -eq [Windows.Automation.ControlType]::ListItem } | Select-Object -First 1
               if (!$choice) { $expand.Collapse(); Write-Warning "Scale $percent unavailable"; continue }
               $choice.GetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern).Select()
-              Start-Sleep -Seconds 2
+              Start-Sleep -Milliseconds 350
+              if ($expand.Current.ExpandCollapseState -eq [Windows.Automation.ExpandCollapseState]::Expanded -and
+                  [WindowImage]::GetForegroundWindow() -eq [IntPtr]$settings.Current.NativeWindowHandle) {
+                [Windows.Forms.SendKeys]::SendWait('{ENTER}')
+              }
+              Start-Sleep -Seconds 5
               $handle=$process.MainWindowHandle
               $dpi=[WindowImage]::GetDpiForWindow($handle)
+              $awareness=[WindowImage]::GetAwarenessFromDpiAwarenessContext([WindowImage]::GetWindowDpiAwarenessContext($handle))
+              $settingsDpi=[WindowImage]::GetDpiForWindow([IntPtr]$settings.Current.NativeWindowHandle)
+              $selection=$combo.GetCurrentPattern([Windows.Automation.SelectionPattern]::Pattern).Current.GetSelection()
+              $selected=($selection | ForEach-Object { if ($_.Current.Name -match '^(\d+)%') { $Matches[1] } }) -join ','
+              Write-Host "Settings reports $selected percent, Settings window DPI $settingsDpi, app awareness $awareness, app DPI $dpi"
               if ($dpi -ne 96*$percent/100) { Write-Warning "Requested $percent%, observed $dpi DPI"; continue }
               [void][WindowImage]::MoveWindow($handle,0,0,[int](460*$dpi/96),[int](720*$dpi/96),$true)
               Start-Sleep -Seconds 1
