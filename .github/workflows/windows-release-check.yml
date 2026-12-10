@@ -114,6 +114,8 @@ jobs:
           using System;
           using System.Runtime.InteropServices;
           public static class WindowImage {
+            [DllImport("user32.dll")] public static extern IntPtr GetLastActivePopup(IntPtr owner);
+            [DllImport("user32.dll")] public static extern IntPtr GetDlgItem(IntPtr dialog,int id);
             [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr hwnd);
             [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
             [DllImport("user32.dll")] public static extern uint GetDpiForWindow(IntPtr hwnd);
@@ -209,11 +211,19 @@ jobs:
             if (!$offer -or !$download) { throw 'The previous app did not offer the requested Latest' }
             Write-Host "In-app discovery passed for $expected (automatic=$auto)"
             $download.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke()
-            $desktop=[Windows.Automation.AutomationElement]::RootElement
-            $byPid=[Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::ProcessIdProperty,$process.Id)
-            for ($i=0;$i -lt 180;$i++) {
-              $dialog=$desktop.FindAll([Windows.Automation.TreeScope]::Children,$byPid) | Where-Object { $_.Current.ClassName -eq '#32770' -and $_.Current.Name -eq $env:DIALOG_LABEL } | Select-Object -First 1
-              if ($dialog) { break }
+            $owner=[IntPtr]$window.Current.NativeWindowHandle
+            $updates=Join-Path $env:LOCALAPPDATA 'Delsteg\updates'
+            for ($i=0;$i -lt 90;$i++) {
+              $popup=[WindowImage]::GetLastActivePopup($owner)
+              if ($popup -and $popup -ne $owner) {
+                $dialog=[Windows.Automation.AutomationElement]::FromHandle($popup)
+                if ($dialog.Current.ProcessId -eq $process.Id -and $dialog.Current.Name -eq $env:DIALOG_LABEL) { break }
+                throw 'Unexpected owned window'
+              }
+              if ($i -in 4,15,45,80) {
+                $sizes=@(Get-ChildItem $updates -Recurse -File -ErrorAction SilentlyContinue | ForEach-Object { $_.Length })
+                Write-Host "Waiting for owned dialog, staged file sizes: $sizes"
+              }
               Start-Sleep -Seconds 1
             }
             if (!$dialog) { throw 'No verified-update confirmation appeared' }
@@ -223,7 +233,9 @@ jobs:
             if ($digest -ne (Get-FileHash (Join-Path $env:RUNNER_TEMP 'setup.exe')).Hash) { throw 'Downloaded bytes differ from the verified release' }
             if (!(Get-Content -LiteralPath $staged[0].FullName -Stream Zone.Identifier | Where-Object { $_ -eq 'ZoneId=3' })) { throw 'Missing Internet zone marker' }
             # Decline at the application prompt. Leave OS security prompts untouched.
-            $no=$dialog.FindAll($scope,$all) | Where-Object { $_.Current.AutomationId -eq '7' -and $_.Current.ControlType -eq [Windows.Automation.ControlType]::Button } | Select-Object -First 1
+            $cancel=[WindowImage]::GetDlgItem($popup,7)
+            if (!$cancel) { throw 'Missing standard No button' }
+            $no=[Windows.Automation.AutomationElement]::FromHandle($cancel)
             $no.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke()
             for ($i=0;$i -lt 40 -and (Test-Path $staged[0].FullName);$i++) { Start-Sleep -Milliseconds 250 }
             if (Test-Path $staged[0].FullName) { throw 'Cancelled update left the staged EXE' }
@@ -315,7 +327,15 @@ jobs:
                 Write-Host "Launch $attempt passed. First-run address field and Continue button are visible."
                 if ($prior) {
                   Set-Dark $window
-                  if ($client) { Test-Download $window $proc }
+                  if ($client) {
+                    try { Test-Download $window $proc }
+                    catch {
+                      $script:downloadFailed=$true
+                      Write-Warning ('Client check failed: '+$_.Exception.Message)
+                      if (!$proc.HasExited) { $proc.Kill(); $proc.WaitForExit() }
+                      continue
+                    }
+                  }
                 } elseif ($env:PREVIOUS) {
                   $dpi = [WindowImage]::GetDpiForWindow($proc.MainWindowHandle)
                   if (!$dpi) { throw 'No window DPI' }
@@ -348,6 +368,7 @@ jobs:
               } finally { if (!$proc.HasExited) { $proc.Kill(); $proc.WaitForExit() } }
             }
           }
+          $script:downloadFailed=$false
           try {
             if ($env:PREVIOUS) { Exercise 'previous-' }
             Exercise ''
@@ -357,9 +378,11 @@ jobs:
             if (Test-Path -LiteralPath $item) { throw 'Uninstall incomplete' }
           }
           Write-Host 'Uninstall passed'
+          if ($script:downloadFailed) { throw 'In-app download check failed' }
           if (!(Test-Path -LiteralPath $picture)) { Write-Warning 'No usable first-run screenshot' }
 
       - name: Keep only the masked first-run window for one day
+        if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: first-run
