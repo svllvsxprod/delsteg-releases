@@ -12,6 +12,12 @@ on:
         required: false
         type: string
 
+      client:
+        description: Also test in-app download from previous to current Latest, keyboard and available display scales
+        required: false
+        default: false
+        type: boolean
+
 permissions: {}
 
 jobs:
@@ -88,6 +94,12 @@ jobs:
       - name: Install, open twice, check first-run controls and uninstall
         env:
           PREVIOUS: ${{ inputs.previous }}
+          CLIENT: ${{ inputs.client }}
+          TARGET_TAG: ${{ inputs.tag }}
+          OFFER_LABEL: Доступен delsteg
+          DOWNLOAD_LABEL: Скачать обновление
+          CHECK_LABEL: Проверить обновления
+          DIALOG_LABEL: Обновление delsteg
           DARK_LABEL: Тёмная
           ADDRESS_LABEL: Адрес сервера
           CONTINUE_LABEL: Продолжить
@@ -95,11 +107,15 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted') { throw 'Use a fresh hosted runner' }
-          Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes,WindowsBase,System.Drawing
+          $client = $env:CLIENT -eq 'true'
+          if ($client -and !$env:PREVIOUS) { throw 'Choose a previous release for client checks' }
+          Add-Type -AssemblyName System.Windows.Forms,UIAutomationClient,UIAutomationTypes,WindowsBase,System.Drawing
           Add-Type @'
           using System;
           using System.Runtime.InteropServices;
           public static class WindowImage {
+            [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr hwnd);
+            [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
             [DllImport("user32.dll")] public static extern uint GetDpiForWindow(IntPtr hwnd);
             [DllImport("user32.dll")] public static extern bool MoveWindow(IntPtr hwnd,int x,int y,int w,int h,bool repaint);
             [DllImport("user32.dll")] public static extern bool PrintWindow(IntPtr hwnd, IntPtr dc, uint flags);
@@ -173,6 +189,100 @@ jobs:
             Assert-Theme
             Write-Host 'Selected the dark theme in the previous version'
           }
+          function Test-Download($window,$process) {
+            $scope=[Windows.Automation.TreeScope]::Descendants
+            $all=[Windows.Automation.Condition]::TrueCondition
+            $expected=$env:TARGET_TAG.Substring(1)
+            $auto=$true
+            for ($i=0;$i -lt 60;$i++) {
+              $nodes=$window.FindAll($scope,$all)
+              $offer=$nodes | Where-Object { $_.Current.Name -eq ($env:OFFER_LABEL+' '+$expected) }
+              $download=$nodes | Where-Object { $_.Current.Name.StartsWith($env:DOWNLOAD_LABEL) -and $_.Current.ControlType -eq [Windows.Automation.ControlType]::Button } | Select-Object -First 1
+              if ($offer -and $download) { break }
+              if ($i -eq 15) {
+                $check=Find-Control $window $env:CHECK_LABEL ([Windows.Automation.ControlType]::Button)
+                $check.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke()
+                $auto=$false
+              }
+              Start-Sleep -Seconds 1
+            }
+            if (!$offer -or !$download) { throw 'The previous app did not offer the requested Latest' }
+            Write-Host "In-app discovery passed for $expected (automatic=$auto)"
+            $download.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke()
+            $desktop=[Windows.Automation.AutomationElement]::RootElement
+            $byPid=[Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::ProcessIdProperty,$process.Id)
+            for ($i=0;$i -lt 180;$i++) {
+              $dialog=$desktop.FindAll([Windows.Automation.TreeScope]::Children,$byPid) | Where-Object { $_.Current.ClassName -eq '#32770' -and $_.Current.Name -eq $env:DIALOG_LABEL } | Select-Object -First 1
+              if ($dialog) { break }
+              Start-Sleep -Seconds 1
+            }
+            if (!$dialog) { throw 'No verified-update confirmation appeared' }
+            $staged=@(Get-ChildItem (Join-Path $env:LOCALAPPDATA 'Delsteg\updates') -Filter 'Delsteg-Windows-x64.exe' -Recurse -File)
+            if ($staged.Count -ne 1) { throw 'Expected one downloaded installer' }
+            $digest=(Get-FileHash -LiteralPath $staged[0].FullName).Hash
+            if ($digest -ne (Get-FileHash (Join-Path $env:RUNNER_TEMP 'setup.exe')).Hash) { throw 'Downloaded bytes differ from the verified release' }
+            if (!(Get-Content -LiteralPath $staged[0].FullName -Stream Zone.Identifier | Where-Object { $_ -eq 'ZoneId=3' })) { throw 'Missing Internet zone marker' }
+            # Decline at the application prompt. Leave OS security prompts untouched.
+            $no=$dialog.FindAll($scope,$all) | Where-Object { $_.Current.AutomationId -eq '7' -and $_.Current.ControlType -eq [Windows.Automation.ControlType]::Button } | Select-Object -First 1
+            $no.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke()
+            for ($i=0;$i -lt 40 -and (Test-Path $staged[0].FullName);$i++) { Start-Sleep -Milliseconds 250 }
+            if (Test-Path $staged[0].FullName) { throw 'Cancelled update left the staged EXE' }
+            Write-Host "In-app download SHA-256 $digest, Internet zone, confirmation, cancellation and cleanup passed"
+          }
+
+          function Test-Keys($handle,$field,$button) {
+            [void][WindowImage]::SetForegroundWindow($handle)
+            $field.SetFocus()
+            Start-Sleep -Milliseconds 300
+            if ([WindowImage]::GetForegroundWindow() -ne $handle -or !$field.Current.HasKeyboardFocus) {
+              Write-Warning 'No foreground input desktop. Keyboard navigation unverified.'
+              return
+            }
+            [Windows.Forms.SendKeys]::SendWait('{TAB}')
+            Start-Sleep -Milliseconds 400
+            if (!$button.Current.HasKeyboardFocus) { throw 'Tab did not focus Continue' }
+            if ([WindowImage]::GetForegroundWindow() -ne $handle) { throw 'Focus left the app' }
+            [Windows.Forms.SendKeys]::SendWait('+{TAB}')
+            Start-Sleep -Milliseconds 400
+            if (!$field.Current.HasKeyboardFocus) { throw 'Shift+Tab did not return to address' }
+            Write-Host 'Tab and Shift+Tab passed with observed keyboard focus'
+          }
+
+          function Test-Scales($process,$window) {
+            # Only the stock Display settings in this disposable VM. Never fake a DPI
+            # message or resample a bitmap and report it as a change in monitor scale.
+            try { Start-Process 'ms-settings:display' } catch { Write-Warning 'Windows Display settings unavailable'; return }
+            Start-Sleep -Seconds 3
+            $scope=[Windows.Automation.TreeScope]::Descendants
+            $all=[Windows.Automation.Condition]::TrueCondition
+            $desktop=[Windows.Automation.AutomationElement]::RootElement
+            $settings=$desktop.FindAll([Windows.Automation.TreeScope]::Children,$all) | Where-Object { $_.Current.Name -eq 'Settings' } | Select-Object -First 1
+            if (!$settings) { Write-Warning 'No interactive Display settings on this runner. Higher DPI unverified.'; return }
+            foreach ($percent in 125,150,175,200) {
+              $combo=$settings.FindAll($scope,$all) | Where-Object { $_.Current.ControlType -eq [Windows.Automation.ControlType]::ComboBox -and ($_.Current.Name -match 'scale|size of text' -or $_.Current.AutomationId -match 'DpiScaling|ScaleFactor') } | Select-Object -First 1
+              if (!$combo -or !$combo.Current.IsEnabled) { Write-Warning 'No available Display scale selector'; return }
+              $expand=$combo.GetCurrentPattern([Windows.Automation.ExpandCollapsePattern]::Pattern)
+              $expand.Expand()
+              Start-Sleep -Milliseconds 400
+              $choice=$settings.FindAll($scope,$all) | Where-Object { $_.Current.Name -match "^$percent%" -and $_.Current.ControlType -eq [Windows.Automation.ControlType]::ListItem } | Select-Object -First 1
+              if (!$choice) { $expand.Collapse(); Write-Warning "Scale $percent unavailable"; continue }
+              $choice.GetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern).Select()
+              Start-Sleep -Seconds 2
+              $handle=$process.MainWindowHandle
+              $dpi=[WindowImage]::GetDpiForWindow($handle)
+              if ($dpi -ne 96*$percent/100) { Write-Warning "Requested $percent%, observed $dpi DPI"; continue }
+              [void][WindowImage]::MoveWindow($handle,0,0,[int](460*$dpi/96),[int](720*$dpi/96),$true)
+              Start-Sleep -Seconds 1
+              $edit=(Find-Control $window $env:ADDRESS_LABEL ([Windows.Automation.ControlType]::Edit)).Current.BoundingRectangle
+              $submit=(Find-Control $window $env:CONTINUE_LABEL ([Windows.Automation.ControlType]::Button)).Current.BoundingRectangle
+              $bounds=$window.Current.BoundingRectangle
+              if (!$bounds.Contains($edit) -or !$bounds.Contains($submit) -or $edit.Bottom -gt $submit.Top) { throw 'Invalid scaled control geometry' }
+              $file=Join-Path $env:RUNNER_TEMP "first-run-scale-$percent.png"
+              Capture $handle $window $edit $file
+              if (!(Test-Path $file)) { throw 'No safe scaled screenshot' }
+              Write-Host "Verified actual window DPI $dpi ($percent%)"
+            }
+          }
           function Exercise([string]$prefix) {
             $prior = $prefix -ne ''
             $setup = Join-Path $env:RUNNER_TEMP ($prefix+'setup.exe')
@@ -205,6 +315,7 @@ jobs:
                 Write-Host "Launch $attempt passed. First-run address field and Continue button are visible."
                 if ($prior) {
                   Set-Dark $window
+                  if ($client) { Test-Download $window $proc }
                 } elseif ($env:PREVIOUS) {
                   $dpi = [WindowImage]::GetDpiForWindow($proc.MainWindowHandle)
                   if (!$dpi) { throw 'No window DPI' }
@@ -226,6 +337,8 @@ jobs:
                   Capture $proc.MainWindowHandle $window $edit $output
                   if (!(Test-Path -LiteralPath $output)) { throw 'No safe screenshot of the upgraded window' }
                   Assert-Theme
+                  if ($client -and $attempt -eq 1) { Test-Keys $proc.MainWindowHandle $field $button }
+                  if ($client -and $attempt -eq 2) { Test-Scales $proc $window }
                 } elseif ($attempt -eq 1) {
                   Start-Sleep -Seconds 1
                   try { Capture $proc.MainWindowHandle $window $field.Current.BoundingRectangle $picture }
@@ -253,5 +366,6 @@ jobs:
           path: |
             ${{ runner.temp }}/first-run.png
             ${{ runner.temp }}/first-run-narrow.png
+            ${{ runner.temp }}/first-run-scale-*.png
           if-no-files-found: warn
           retention-days: 1
