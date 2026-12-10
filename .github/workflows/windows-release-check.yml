@@ -549,7 +549,7 @@ jobs:
             "two":"Повторите фразу","create":"Создать для команды","phrase":"Мастер-фраза","unlock":"Разблокировать",
             "lock":"Заблокировать","add":"Добавить доступ","title":"Название","save":"Сохранить в общем хранилище",
             "show":"Показать","hide":"Скрыть","wrong":"Проверьте мастер-фразу и целостность хранилища.",
-            "inbox":"Входящие","comment":"К комментарию","browser":"Открыть в браузере","exit":"Выйти"}
+            "home":"Главная","notice":"Открыть уведомление","inbox":"Входящие","comment":"К комментарию","browser":"Открыть в браузере","exit":"Выйти"}
           PREVIOUS: ${{ inputs.previous }}
         shell: powershell
         run: |
@@ -803,6 +803,9 @@ jobs:
             [Windows.Forms.Clipboard]::Clear()
             Write-Host 'Project to filtered board to task, and copied task URL passed'
             Click ($labels.inbox+'*')
+            Require-Event inbox
+            Click $labels.home
+            Click ($labels.notice+'*')
             Require-Event notice
             Click $labels.comment
             Require-Event task 2
@@ -838,8 +841,9 @@ jobs:
             if (Count-Event vault-leak) { throw 'Vault plaintext reached the fixture' }
             Check-Storage
             Write-Host 'Vault creation, wrong phrase rejection, sealed upload, lock, unlock and masked reveal passed'
-            Click ($labels.inbox+'*')
-            Click $labels.comment
+            Click $labels.projects
+            Click $labels.tasks
+            Click $task
             Click $labels.browser
             Start-Sleep -Seconds 5
             if (Count-Event browser-task) { Write-Host 'Default browser reached the exact task route without app credentials' }
@@ -864,7 +868,7 @@ jobs:
             Remember
             Click $labels.enter
             Require-Event login 2
-            Require-Event home 3
+            $null=Find-Item $labels.projects
             Close-App
             if (!(Test-Path $state)) { throw 'Second remembered session not saved' }
             # Simulate a changed server preference while retaining the protected blob.
