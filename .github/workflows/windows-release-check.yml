@@ -735,6 +735,15 @@ jobs:
             $toggle=$remember.GetCurrentPattern([Windows.Automation.TogglePattern]::Pattern)
             if ($toggle.Current.ToggleState -ne [Windows.Automation.ToggleState]::On) { $toggle.Toggle() }
           }
+          function Check-Copy {
+            Click $labels.copySecret
+            # The app re-fetches the record before publishing clipboard data asynchronously.
+            for ($i=0;$i -lt 80;$i++) {
+              if ([Windows.Forms.Clipboard]::GetText() -ceq $sample) { return }
+              Start-Sleep -Milliseconds 100
+            }
+            throw 'Copy did not reach the clipboard'
+          }
           function Check-Storage {
             $blob=[IO.File]::ReadAllBytes($state)
             if ([BitConverter]::ToString($blob,0,20) -ne '01-00-00-00-D0-8C-9D-DF-01-15-D1-11-8C-7A-00-C0-4F-C2-97-EB') { throw 'Missing DPAPI provider header' }
@@ -846,12 +855,13 @@ jobs:
             Click $labels.show
             if (!(Find-Item $sample 'Text' 1)) { throw 'Encrypted record did not round-trip' }
             Click $labels.hide
-            Click $labels.copySecret
-            if ([Windows.Forms.Clipboard]::GetText() -cne $sample) { throw 'Private clipboard copy failed' }
+            Check-Copy
+            $timer=[Diagnostics.Stopwatch]::StartNew()
             for ($i=0;$i -lt 42 -and [Windows.Forms.Clipboard]::GetText() -ceq $sample;$i++) { Start-Sleep -Seconds 1 }
             if ([Windows.Forms.Clipboard]::GetText()) { throw 'Private clipboard was not cleared' }
-            Click $labels.copySecret
-            if ([Windows.Forms.Clipboard]::GetText() -cne $sample) { throw 'Second clipboard copy failed' }
+            Write-Host ('Private clipboard cleared after '+$timer.Elapsed.TotalSeconds+' seconds')
+            Start-Sleep -Seconds 2
+            Check-Copy
             [Windows.Forms.Clipboard]::SetText('replacement from the test user')
             Start-Sleep -Seconds 33
             if ([Windows.Forms.Clipboard]::GetText() -cne 'replacement from the test user') { throw 'Clipboard replacement was lost' }
