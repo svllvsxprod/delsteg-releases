@@ -24,6 +24,12 @@ on:
         default: true
         type: boolean
 
+      session:
+        description: Test local HTTPS sign-in and navigation with synthetic data (single release only)
+        required: false
+        default: false
+        type: boolean
+
 permissions: {}
 
 jobs:
@@ -530,3 +536,300 @@ jobs:
             ${{ runner.temp }}/first-run-reopened.png
           if-no-files-found: warn
           retention-days: 1
+
+      - name: Check isolated sign-in, protected storage and navigation
+        if: inputs.session
+        timeout-minutes: 5
+        env:
+          LABELS: >-
+            {"server":"Адрес сервера","continue":"Продолжить","login":"Логин","password":"Пароль",
+            "code":"Код из приложения","enter":"Войти","remember":"Запомнить на этом компьютере",
+            "projects":"Проекты","tasks":"К задачам","task":"Задача","copy":"Копировать ссылку",
+            "inbox":"Входящие","comment":"К комментарию","browser":"Открыть в браузере","exit":"Выйти"}
+          PREVIOUS: ${{ inputs.previous }}
+        shell: powershell
+        run: |
+          $ErrorActionPreference='Stop'
+          if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or $env:PREVIOUS) { throw 'Run session checks separately in a fresh hosted profile' }
+          Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes,WindowsBase,System.Windows.Forms
+          $labels=$env:LABELS | ConvertFrom-Json
+          $work=Join-Path $env:RUNNER_TEMP ([guid]::NewGuid().ToString('N'))
+          $profileDir=Join-Path $env:LOCALAPPDATA 'Delsteg'
+          $state=Join-Path $profileDir 'session.bin'
+          $app=Join-Path $env:LOCALAPPDATA 'Programs\Delsteg\app\Delsteg.exe'
+          $remove=Join-Path (Split-Path $app) 'Uninstall.exe'
+          if ((Test-Path $state) -or (Test-Path $app)) { throw 'Expected no previous login or installation' }
+          $null=New-Item -ItemType Directory $work
+          Set-Location $work
+          $env:PASS=[guid]::NewGuid().ToString('N')
+          $env:CODE=[string](Get-Random -Minimum 100000 -Maximum 999999)
+          @'
+          // A loopback-only protocol fixture. All values and credentials are disposable.
+          const fs=require('node:fs'), https=require('node:https'), crypto=require('node:crypto');
+          const random=()=>crypto.randomBytes(24).toString('hex');
+          const {PASS,CODE}=process.env;
+          let token='',origin='',read=false;
+          const mark=name=>fs.appendFileSync('events',name+'\n');
+          const guest={requiresSecondFactor:true};
+          const account={user:'Sample',users:['Sample','Peer'],sessionBinding:random()};
+          const project={id:'orbit',title:'Orbit',description:'Sample collection',category:'Demo',revision:1};
+          const task={id:'orbit-42',projectId:project.id,number:42,title:'Paint the moon',description:'Select two colours.',
+            status:'doing',priority:'normal',dueDate:'',assignees:['Sample'],tags:['Art'],revision:1,commentCount:1,
+            checklist:[{id:'step',text:'Choose blue',done:true}],dependsOn:[],relatedIds:[],watchers:[],attachments:[],createdAt:new Date().toISOString()};
+          const other={...task,id:'other-51',projectId:'other',number:51,title:'Separate project',commentCount:0};
+          const workspace={projects:[project,{...project,id:'other',title:'Other'}],tasks:[task,other],tags:['Art']};
+          const notice={id:3,taskId:task.id,projectId:project.id,projectTitle:project.title,title:task.title,number:42,commentId:8,
+            text:'Inspect the palette',activityText:'Cerulean sample',mention:true,author:'Peer',createdAt:task.createdAt};
+          const overview={role:'employee',summary:'Two synthetic assignments',today:task.createdAt.slice(0,10),timeZone:'UTC',
+            counts:{active:2,unread:1,mentions:1},items:[],projects:[],reminders:[notice]};
+          const tls={pfx:fs.readFileSync('local.pfx'),minVersion:'TLSv1.2'};
+          function endpoint(alternate) {
+            return https.createServer(tls,async(req,res)=>{
+              const path=new URL(req.url,'https://localhost').pathname;
+              const send=(value,status=200)=>{res.writeHead(status,{'Content-Type':'application/json','Cache-Control':'no-store'});res.end(JSON.stringify(value))};
+              const cookie=req.headers.cookie||'';
+              if(req.headers.host!=='localhost:'+req.socket.localPort)return send({},400);
+              if(alternate && cookie) {mark('origin-leak');return send({},403)}
+              if(path==='/api/discovery')return send({product:'delsteg',apiVersion:1});
+              if(alternate) {
+                if(path==='/api/session'){mark('other-guest');return send(guest)}
+                return send({},403);
+              }
+              if(path==='/' || path==='/arrived'){
+                if(cookie || req.headers.authorization){mark('browser-leak');return send({},403)}
+                if(path==='/arrived'){
+                  if(new URL(req.url,origin).searchParams.get('route')==='#tracker?task=orbit-42')mark('browser-task');
+                  return send({});
+                }
+                res.writeHead(200,{'Content-Type':'text/html','Cache-Control':'no-store'});
+                return res.end('<title>Loopback check</title><script>fetch("/arrived?route="+encodeURIComponent(location.hash))</script>');
+              }
+              if(req.method!=='GET' && req.headers.origin!==origin)return send({},403);
+              const authenticated=token && cookie==='__Host-hub_session='+token;
+              if(path==='/api/session'){
+                mark(authenticated?'restored':'guest');
+                return send(authenticated?account:guest);
+              }
+              if(path==='/api/login' && req.method==='POST'){
+                let text='';for await(const part of req)text+=part;
+                const data=JSON.parse(text);
+                if(data.username!=='Sample'||data.password!==PASS||data.otp!==CODE){mark('rejected');return send({},401)}
+                token=random();
+                fs.writeFileSync('cookie-hash',crypto.createHash('sha256').update(token).digest('hex'));
+                res.setHeader('Set-Cookie','__Host-hub_session='+token+'; Secure; HttpOnly; SameSite=Strict; Path=/');
+                mark('login');return send(account);
+              }
+              if(!authenticated)return send({},401);
+              switch(path){
+                case '/api/logout':token='';mark('revoked');return send({});
+                case '/api/tracker/workspace':mark('workspace');return send(workspace);
+                case '/api/tracker/overview':mark('home');return send(overview);
+                case '/api/tracker/overview/summary':return send({summary:null,generatedAt:null});
+                case '/api/client-rooms/support-count':return send({open:0,overdue:0});
+                case '/api/tracker/inbox/count':return send({unreadCount:read?0:1});
+                case '/api/tracker/inbox':mark('inbox');return send({items:[{...notice,read}],unreadCount:read?0:1});
+                case '/api/tracker/inbox/3':mark('notice');return send({item:{...notice,read}});
+                case '/api/tracker/inbox/read':read=true;mark('read');return send({});
+                case '/api/tasks/orbit-42/activity':mark('task');return send({task,activity:[{id:8,type:'comment',author:'Peer',text:notice.activityText,createdAt:task.createdAt,revision:1}]});
+                default:return send({},404);
+              }
+            });
+          }
+          const main=endpoint(false), alternate=endpoint(true);
+          main.listen(0,'127.0.0.1',()=>{
+            origin='https://localhost:'+main.address().port;
+            alternate.listen(0,'127.0.0.1',()=>fs.writeFileSync('ready',origin+'\nhttps://localhost:'+alternate.address().port));
+          });
+          '@ | Set-Content -Encoding ASCII fixture.cjs
+          function Count-Event($name) {
+            if (!(Test-Path events)) { return 0 }
+            return @(Get-Content events | Where-Object { $_ -eq $name }).Count
+          }
+          function Require-Event($name,$minimum=1) {
+            for ($i=0;$i -lt 40;$i++) {
+              if ((Count-Event $name) -ge $minimum) { return }
+              Start-Sleep -Milliseconds 250
+            }
+            throw "Missing synthetic event $name"
+          }
+          function Find-Item($name,$type='Button',$attempts=60) {
+            $match=[Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::ControlTypeProperty,[Windows.Automation.ControlType]::$type)
+            for ($i=0;$i -lt $attempts;$i++) {
+              foreach ($element in $script:window.FindAll([Windows.Automation.TreeScope]::Descendants,$match)) {
+                if ($element.Current.Name -like $name -and $element.Current.IsEnabled) { return $element }
+              }
+              Start-Sleep -Milliseconds 200
+            }
+            if ($attempts -gt 1) { throw "Missing test control $type $name" }
+          }
+          function Click($name) {
+            (Find-Item $name).GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke()
+            Start-Sleep -Milliseconds 350
+          }
+          function Fill($name,$text) {
+            (Find-Item $name 'Edit').GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).SetValue($text)
+          }
+          function Open-App {
+            $script:proc=Start-Process $app -PassThru
+            for ($i=0;$i -lt 60;$i++) {
+              Start-Sleep -Milliseconds 250
+              $proc.Refresh()
+              if ($proc.HasExited) { throw 'Client exited during startup' }
+              if ($proc.MainWindowHandle -and $proc.MainWindowTitle -ceq 'delsteg') {
+                $script:window=[Windows.Automation.AutomationElement]::FromHandle($proc.MainWindowHandle)
+                return
+              }
+            }
+            throw 'No app window'
+          }
+          function Close-App {
+            if (!$proc.CloseMainWindow() -or !$proc.WaitForExit(15000) -or $proc.ExitCode -ne 0) { throw 'Unexpected client exit' }
+          }
+          function Credentials($code) {
+            Fill $labels.login 'Sample'
+            Fill $labels.code $code
+            $box=Find-Item $labels.password 'Edit'
+            if (!$box.Current.IsPassword) { throw 'Password field is not protected' }
+            $null=(New-Object -ComObject WScript.Shell).AppActivate($proc.Id)
+            $box.SetFocus()
+            Start-Sleep -Milliseconds 300
+            if (!$box.Current.HasKeyboardFocus) { throw 'No focus on the synthetic password field' }
+            [Windows.Forms.SendKeys]::SendWait($env:PASS)
+          }
+          function Remember {
+            $remember=Find-Item $labels.remember 'CheckBox'
+            $toggle=$remember.GetCurrentPattern([Windows.Automation.TogglePattern]::Pattern)
+            if ($toggle.Current.ToggleState -ne [Windows.Automation.ToggleState]::On) { $toggle.Toggle() }
+          }
+          function Check-Storage {
+            $blob=[IO.File]::ReadAllBytes($state)
+            if ([BitConverter]::ToString($blob,0,20) -ne '01-00-00-00-D0-8C-9D-DF-01-15-D1-11-8C-7A-00-C0-4F-C2-97-EB') { throw 'Missing DPAPI provider header' }
+            $sha=[Security.Cryptography.SHA256]::Create()
+            foreach ($f in Get-ChildItem $profileDir -Recurse -File) {
+              $bytes=[IO.File]::ReadAllBytes($f.FullName)
+              foreach ($enc in @([Text.Encoding]::UTF8,[Text.Encoding]::Unicode)) {
+                $text=$enc.GetString($bytes)
+                if ($text.Contains($env:PASS)) { throw 'Plaintext password in app profile' }
+                foreach ($m in [regex]::Matches($text,'[0-9a-f]{48}')) {
+                  $hex=[BitConverter]::ToString($sha.ComputeHash([Text.Encoding]::ASCII.GetBytes($m.Value))).Replace('-','')
+                  if ($hex -eq (Get-Content cookie-hash)) { throw 'Plaintext session in app profile' }
+                }
+              }
+            }
+            Write-Host 'DPAPI provider header present. Neither the synthetic password nor the session token was found as plaintext in the app profile.'
+          }
+          try {
+            # Trust only this short-lived localhost leaf in the disposable user's profile.
+            $cert=New-SelfSignedCertificate -DnsName localhost -CertStoreLocation Cert:\CurrentUser\My -KeyExportPolicy Exportable -NotAfter (Get-Date).AddHours(1) -TextExtension @('2.5.29.19={critical}{text}ca=0')
+            [IO.File]::WriteAllBytes((Join-Path $work 'local.pfx'),$cert.Export([Security.Cryptography.X509Certificates.X509ContentType]::Pfx,''))
+            $server=Start-Process node -ArgumentList 'fixture.cjs' -WorkingDirectory $work -WindowStyle Hidden -PassThru
+            for ($i=0;$i -lt 60 -and !(Test-Path ready);$i++) { Start-Sleep -Milliseconds 250 }
+            $origins=Get-Content ready
+            Remove-Item local.pfx
+            $setup=Start-Process (Join-Path $env:RUNNER_TEMP 'setup.exe') -ArgumentList '/S' -PassThru -Wait
+            if ($setup.ExitCode) { throw 'Install failed' }
+            Open-App
+            Fill $labels.server $origins[0]
+            Click $labels.continue
+            Start-Sleep -Seconds 2
+            if ((Count-Event guest) -or (Find-Item $labels.login 'Edit' 1)) { throw 'Untrusted endpoint was accepted' }
+            $null=Find-Item $labels.server 'Edit'
+            Close-App
+            $store=[Security.Cryptography.X509Certificates.X509Store]::new('Root','CurrentUser')
+            $store.Open('ReadWrite')
+            $store.Add([Security.Cryptography.X509Certificates.X509Certificate2]::new($cert.RawData))
+            $store.Close()
+            Open-App
+            Fill $labels.server $origins[0]
+            Click $labels.continue
+            Require-Event guest
+            Write-Host 'Loopback HTTPS was rejected before trust and accepted after trusting this exact temporary certificate'
+            Credentials '000000'
+            Click $labels.enter
+            Require-Event rejected
+            if (Test-Path $state) { throw 'Rejected login created persisted state' }
+            Credentials $env:CODE
+            Remember
+            Click $labels.enter
+            Require-Event login
+            Require-Event home
+            $null=Find-Item $labels.projects
+            Close-App
+            Check-Storage
+            $before=Count-Event restored
+            Open-App
+            Require-Event restored ($before+1)
+            Require-Event home 2
+            if ((Count-Event login) -ne 1) { throw 'Expected resume without a second login' }
+            Write-Host 'Rejected invalid code, accepted synthetic credentials and resumed an authenticated session after restart'
+            Click $labels.projects
+            Click $labels.tasks
+            $task=$labels.task+' 42. Paint the moon'
+            $null=Find-Item $task
+            if (Find-Item ($labels.task+' 51.*') 'Button' 1) { throw 'Project filter included unrelated work' }
+            Click $task
+            Require-Event task
+            Click $labels.copy
+            if ([Windows.Forms.Clipboard]::GetText() -cne ($origins[0]+'/#tracker?task=orbit-42')) { throw 'Incorrect copied task URL' }
+            [Windows.Forms.Clipboard]::Clear()
+            Write-Host 'Project to filtered board to task, and copied task URL passed'
+            Click ($labels.inbox+'*')
+            Require-Event notice
+            Click $labels.comment
+            Require-Event task 2
+            Require-Event read
+            $null=Find-Item $labels.copy
+            Write-Host 'Notification detail to linked task and comment route passed'
+            Click $labels.browser
+            Start-Sleep -Seconds 5
+            if (Count-Event browser-task) { Write-Host 'Default browser reached the exact task route without app credentials' }
+            else { Write-Warning 'Default browser arrival unverified' }
+            Click $labels.projects
+            $expandable=[Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::IsExpandCollapsePatternAvailableProperty,$true)
+            foreach ($item in $window.FindAll([Windows.Automation.TreeScope]::Descendants,$expandable)) {
+              if ($item.Current.Name -like '*Sample*' -or $item.Current.ControlType -eq [Windows.Automation.ControlType]::Group) {
+                $item.GetCurrentPattern([Windows.Automation.ExpandCollapsePattern]::Pattern).Expand()
+                if (Find-Item $labels.exit 'Button' 1) { break }
+              }
+            }
+            Click $labels.exit
+            Require-Event revoked
+            $null=Find-Item $labels.login 'Edit'
+            if (Test-Path $state) { throw 'Logout retained protected session' }
+            Close-App
+            Open-App
+            $null=Find-Item $labels.login 'Edit'
+            Write-Host 'Logout reached the fixture, removed saved state and returned to sign-in after restart'
+            Credentials $env:CODE
+            Remember
+            Click $labels.enter
+            Require-Event login 2
+            Require-Event home 3
+            Close-App
+            if (!(Test-Path $state)) { throw 'Second remembered session not saved' }
+            # Simulate a changed server preference while retaining the protected blob.
+            [IO.File]::WriteAllText((Join-Path $profileDir 'server'),$origins[1]+'/')
+            Open-App
+            Require-Event other-guest
+            $null=Find-Item $labels.login 'Edit'
+            if ((Count-Event origin-leak) -or (Count-Event browser-leak)) { throw 'Session crossed a trust boundary' }
+            Close-App
+            Write-Host 'A second HTTPS origin received no previous session and required a fresh login'
+          } finally {
+            if ($proc -and !$proc.HasExited) { $proc.Kill(); $proc.WaitForExit() }
+            if ($server -and !$server.HasExited) { $server.Kill(); $server.WaitForExit() }
+            if ($cert) {
+              foreach ($storeName in 'Root','My') {
+                $entry="Cert:\CurrentUser\$storeName\$($cert.Thumbprint)"
+                if (Test-Path $entry) {
+                  if ($storeName -eq 'My') { Remove-Item $entry -DeleteKey } else { Remove-Item $entry }
+                }
+              }
+            }
+            if (Test-Path $remove) {
+              $cleanup=Start-Process $remove -ArgumentList '/S' -PassThru -Wait
+              if ($cleanup.ExitCode) { throw 'Uninstall failed' }
+            }
+            Set-Location $env:RUNNER_TEMP
+            Remove-Item $work -Recurse
+          }
