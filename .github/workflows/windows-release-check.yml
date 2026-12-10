@@ -1,0 +1,167 @@
+name: Windows release check
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Published delsteg tag (vX.Y.Z)
+        required: true
+        type: string
+
+permissions: {}
+
+jobs:
+  windows:
+    if: github.repository == 'svllvsxprod/delsteg-releases' && github.ref == 'refs/heads/main'
+    runs-on: windows-2025
+    timeout-minutes: 12
+    steps:
+      - name: Verify the public release with the pinned P-256 key
+        shell: pwsh
+        env:
+          TAG: ${{ inputs.tag }}
+        run: |
+          @'
+          const fs = require('node:fs');
+          const crypto = require('node:crypto');
+          const path = require('node:path');
+          const {TAG, RUNNER_TEMP} = process.env;
+          const key = crypto.createPublicKey({format:'der', type:'spki', key:Buffer.from(
+            'MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEEcdykg2dnrD3pqHg8e7jkLAU5bD2L+tQ8Z5gn2vnYu+VsFErBJ6ycOGE5s6Piabqw5R+4X6DmccCcNfNJgnCcA==','base64')});
+          function check(ok) { if (!ok) throw Error('Release verification failed'); }
+          async function download(name, limit) {
+            let url = new URL('https://github.com/svllvsxprod/delsteg-releases/releases/download/'+TAG+'/'+name);
+            for(let hop=0; hop<5; hop++) {
+              check(url.protocol==='https:' && ['github.com','release-assets.githubusercontent.com','objects.githubusercontent.com'].includes(url.host));
+              const res = await fetch(url,{redirect:'manual',signal:AbortSignal.timeout(120000)});
+              if ([301,302,303,307,308].includes(res.status)) {
+                url = new URL(res.headers.get('location'),url);
+                await res.body?.cancel();
+                continue;
+              }
+              check(res.status===200);
+              let size=0, parts=[];
+              for await (const part of res.body) {
+                size+=part.length;
+                check(size<=limit);
+                parts.push(part);
+              }
+              return Buffer.concat(parts);
+            }
+            throw Error('Too many redirects');
+          }
+          (async()=>{
+            check(/^v(0|[1-9][0-9]{0,8})(\.(0|[1-9][0-9]{0,8})){2}$/.test(TAG));
+            const env=JSON.parse(await download('delsteg-updates.json',262144));
+            const bytes=Buffer.from(env.payload,'base64');
+            check(crypto.verify('sha256',bytes,key,Buffer.from(env.signature,'base64')));
+            const p=JSON.parse(bytes);
+            check(p.schema===1 && 'v'+p.version===TAG && Number.isSafeInteger(p.build) && p.build>0 && p.build<=65535);
+            const a=p.assets.windows;
+            check(a.name==='Delsteg-Windows-x64.exe' && Number.isSafeInteger(a.size) && a.size>0 && a.size<=536870912);
+            const exe=await download(a.name,a.size);
+            check(exe.length===a.size && crypto.createHash('sha256').update(exe).digest('hex')===a.sha256);
+            fs.writeFileSync(path.join(RUNNER_TEMP,'setup.exe'),exe,{flag:'wx'});
+            fs.writeFileSync(path.join(RUNNER_TEMP,'version.txt'),p.version+'.'+p.build,{flag:'wx'});
+            console.log(TAG,'build',p.build,'verified SHA-256',a.sha256);
+          })().catch(()=>{console.error('Could not fetch or authenticate the requested public release');process.exitCode=1});
+          '@ | node
+          if ($LASTEXITCODE) { throw 'Release verification failed' }
+
+      - name: Install, open twice, check first-run controls and uninstall
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted') { throw 'Use a fresh hosted runner' }
+          Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes,WindowsBase,System.Drawing
+          Add-Type @'
+          using System;
+          using System.Runtime.InteropServices;
+          public static class WindowImage {
+            [DllImport("user32.dll")] public static extern bool PrintWindow(IntPtr hwnd, IntPtr dc, uint flags);
+            [DllImport("user32.dll")] public static extern IntPtr SetThreadDpiAwarenessContext(IntPtr context);
+          }
+          '@
+          [void][WindowImage]::SetThreadDpiAwarenessContext([IntPtr](-4))
+          $setup = Join-Path $env:RUNNER_TEMP 'setup.exe'
+          $version = Get-Content (Join-Path $env:RUNNER_TEMP 'version.txt')
+          $root = Join-Path $env:LOCALAPPDATA 'Programs\Delsteg'
+          $app = Join-Path $root 'app\Delsteg.exe'
+          $remove = Join-Path $root 'app\Uninstall.exe'
+          $shortcut = Join-Path ([Environment]::GetFolderPath('Programs')) 'delsteg.lnk'
+          $reg = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\Delsteg'
+          $picture = Join-Path $env:RUNNER_TEMP 'first-run.png'
+          foreach ($item in @($root,$shortcut,$reg,(Join-Path $env:LOCALAPPDATA 'Delsteg'))) {
+            if (Test-Path -LiteralPath $item) { throw 'Expected an empty profile' }
+          }
+          function Install([string]$exe) {
+            $proc = Start-Process -FilePath $exe -ArgumentList '/S' -PassThru -Wait
+            if ($proc.ExitCode -ne 0) { throw "Setup returned $($proc.ExitCode)" }
+          }
+          function Capture($handle,$bounds,$field) {
+            # Only this new app window. Mask the complete address row before saving.
+            if ($field.IsEmpty -or $field.Height -lt 10 -or !$bounds.Contains($field)) { return }
+            $image = [Drawing.Bitmap]::new([int]$bounds.Width,[int]$bounds.Height)
+            $g = [Drawing.Graphics]::FromImage($image)
+            try {
+              $dc = $g.GetHdc()
+              try { $ok = [WindowImage]::PrintWindow($handle,$dc,2) } finally { $g.ReleaseHdc($dc) }
+              if (!$ok) { return }
+              $g.FillRectangle([Drawing.Brushes]::Gray,0,[int]($field.Y-$bounds.Y)-16,$image.Width,[int]$field.Height+32)
+              $colors = @{}
+              for ($y=0;$y -lt $image.Height;$y+=5) {
+                for ($x=0;$x -lt $image.Width;$x+=5) { $colors[$image.GetPixel($x,$y).ToArgb()] = 1 }
+              }
+              if ($colors.Count -gt 20) { $image.Save($picture,[Drawing.Imaging.ImageFormat]::Png) }
+            } finally { $g.Dispose(); $image.Dispose() }
+          }
+          function Find-Control($window,[string]$name) {
+            $match = [Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::NameProperty,$name)
+            return $window.FindFirst([Windows.Automation.TreeScope]::Descendants,$match)
+          }
+          if ((Get-Item $setup).VersionInfo.FileVersion -ne $version) { throw 'Wrong installer version' }
+          Install $setup
+          try {
+            foreach ($item in @($app,$remove,$shortcut,$reg)) {
+              if (!(Test-Path -LiteralPath $item)) { throw 'Incomplete installation' }
+            }
+            if ((Get-Item $app).VersionInfo.FileVersion -ne $version) { throw 'Wrong installed version' }
+            if ((New-Object -ComObject WScript.Shell).CreateShortcut($shortcut).TargetPath -ne $app) { throw 'Wrong shortcut' }
+            Write-Host "Installed delsteg $version"
+            foreach ($attempt in 1,2) {
+              $proc = Start-Process -FilePath $app -PassThru
+              try {
+                $ready = $false
+                for ($i=0;$i -lt 60;$i++) {
+                  Start-Sleep -Milliseconds 500
+                  $proc.Refresh()
+                  if ($proc.HasExited) { throw "Unexpected exit $($proc.ExitCode)" }
+                  if (!$proc.MainWindowHandle -or $proc.MainWindowTitle -cne 'delsteg' -or !$proc.Responding) { continue }
+                  $window = [Windows.Automation.AutomationElement]::FromHandle($proc.MainWindowHandle)
+                  $field = Find-Control $window 'Адрес сервера'
+                  $button = Find-Control $window 'Продолжить'
+                  if ($field -and $button -and $button.Current.IsEnabled -and !$button.Current.IsOffscreen -and !$field.Current.IsOffscreen) { $ready=$true; break }
+                }
+                if (!$ready) { throw 'First-run controls did not appear' }
+                Write-Host "Launch $attempt passed. First-run address field and Continue button are visible."
+                if ($attempt -eq 1) {
+                  Start-Sleep -Seconds 1
+                  try { Capture $proc.MainWindowHandle $window.Current.BoundingRectangle $field.Current.BoundingRectangle }
+                  catch { Write-Warning 'Window capture unavailable' }
+                }
+                if (!$proc.CloseMainWindow() -or !$proc.WaitForExit(15000) -or $proc.ExitCode -ne 0) { throw 'App failed to close cleanly' }
+              } finally { if (!$proc.HasExited) { $proc.Kill(); $proc.WaitForExit() } }
+            }
+          } finally { Install $remove }
+          foreach ($item in @($app,$remove,$shortcut,$reg)) {
+            if (Test-Path -LiteralPath $item) { throw 'Uninstall incomplete' }
+          }
+          Write-Host 'Uninstall passed'
+          if (!(Test-Path -LiteralPath $picture)) { Write-Warning 'No usable first-run screenshot' }
+
+      - name: Keep only the masked first-run window for one day
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: first-run
+          path: ${{ runner.temp }}/first-run.png
+          if-no-files-found: warn
+          retention-days: 1
