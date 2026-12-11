@@ -645,7 +645,7 @@ jobs:
           function endpoint(alternate) {
             return https.createServer(tls,async(req,res)=>{
               const path=new URL(req.url,'https://localhost').pathname;
-              const send=(value,status=200)=>{res.writeHead(status,{'Content-Type':'application/json','Cache-Control':'no-store'});res.end(JSON.stringify(value))};
+              const send=(value,status=200)=>{const image=Buffer.isBuffer(value);res.writeHead(status,{'Content-Type':image?'image/png':'application/json','Cache-Control':'no-store'});res.end(image?value:JSON.stringify(value))};
               const cookie=req.headers.cookie||'';
               if(req.headers.host!=='localhost:'+req.socket.localPort)return send({},400);
               if(alternate && cookie) {mark('origin-leak');return send({},403)}
@@ -665,6 +665,10 @@ jobs:
               }
               if(req.method!=='GET' && req.headers.origin!==origin)return send({},403);
               const authenticated=token && cookie==='__Host-hub_session='+token;
+              if(authenticated && fs.existsSync('comms-offline') && (path.startsWith('/api/chat/') || path==='/api/session')){
+                mark('comms-offline-read');
+                return send({error:'Synthetic interruption'},503);
+              }
               if(path==='/api/session'){
                 if(authenticated && fs.existsSync('disconnect')){mark('disconnected');return req.socket.destroy()}
                 if(authenticated && fs.existsSync('expire')){token='';mark('expired');return send(guest)}
@@ -722,7 +726,7 @@ jobs:
           '@ | Set-Content -Encoding ASCII fixture.cjs
           function Save-Views([string]$screen) {
             if ($env:SCREENS -ne 'true') { return }
-            if ($screen -notin 'home','projects','board','task','inbox','mail-all','chat') { throw 'Unexpected view' }
+            if ($screen -notin 'home','projects','board','task','inbox','mail-all','mail-image','chat') { throw 'Unexpected view' }
             $dir=Join-Path $env:RUNNER_TEMP 'sample-views'
             $null=New-Item -ItemType Directory -Force $dir
             $handle=$proc.MainWindowHandle

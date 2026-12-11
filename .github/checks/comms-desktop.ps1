@@ -28,6 +28,11 @@ Open-MailRow 'Team review'
 Require-Event 'comms-read-review'
 $null=Find-Item 'Body for Review desk' 'Text'
 $null=Find-Item '*sample.txt*' 'Button'
+Require-Event 'comms-inline-image'
+$preview=Find-Item 'sample-layout.png' 'Image'
+for($i=0;$i -lt 30 -and $preview.Current.BoundingRectangle.Height -lt 40;$i++) { Start-Sleep -Milliseconds 100 }
+if ($preview.Current.BoundingRectangle.Width -lt 80 -or $preview.Current.BoundingRectangle.Height -lt 40) { throw 'Attached image did not become visible without a click' }
+Save-Views 'mail-image'
 if (Find-Item 'Ответить' 'Button' 1) { throw 'Read-only account offers a reply' }
 Click '*Все входящие'
 Require-Event 'comms-combined' 2
@@ -56,9 +61,38 @@ Click 'Отправить'
 Require-Event 'comms-chat-sent'
 $null=Find-Item 'Synthetic team reply' 'Text'
 Save-Views 'chat'
+# Interrupt a real read while a composer has unsaved input. No user message
+# may be sent by recovery, and the same editor must remain on the screen.
+$sentBefore=Count-Event 'comms-chat-sent'
+Fill 'Сообщение' 'Unsent while offline'
+$null=New-Item -ItemType File comms-offline
+try {
+  Click 'Обновить'
+  Require-Event 'comms-offline-read'
+  $null=Find-Item '*Следующая попытка через*' 'Text'
+  $null=Find-Item 'Повторить сейчас'
+  $restores=Count-Event 'restored'
+  Remove-Item comms-offline
+  Click 'Повторить сейчас'
+  Require-Event 'restored' ($restores+1)
+  $editor=Find-Item 'Сообщение' 'Edit'
+  if ($editor.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).Current.Value -ne 'Unsent while offline') {
+    throw 'Recovery discarded a local chat draft'
+  }
+  if ((Count-Event 'comms-chat-sent') -ne $sentBefore) { throw 'Recovery sent a message' }
+  if (Find-Item 'Повторить сейчас' 'Button' 1) { throw 'Recovery banner remained visible' }
+  Fill 'Сообщение' ''
+} finally { Remove-Item comms-offline -ErrorAction SilentlyContinue }
+Write-Host 'Network countdown, manual reconnection, unchanged local draft and no automatic send passed'
 $taskEvents=Count-Event 'task'
 Click '*Paint the moon'
 Require-Event 'task' ($taskEvents+1)
 $null=Find-Item $labels.copy
+Fill 'Написать комментарий' 'Unsent sample comment'
+Click 'Развернуть редактор'
+foreach($name in 'Файлы','Фото','Вставить'){ $null=Find-Item $name }
+Click 'Свернуть редактор'
+if ((Find-Item 'Написать комментарий' 'Edit').GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).Current.Value -ne 'Unsent sample comment') { throw 'Inline editor lost its draft after collapse' }
+Fill 'Написать комментарий' ''
 if (Count-Event 'unexpected-comms-call') { throw 'Unexpected communications request' }
 Write-Host 'Personal chat read, send, redisplay and linked task navigation passed'

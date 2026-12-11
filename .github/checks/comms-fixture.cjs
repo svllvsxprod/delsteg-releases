@@ -18,6 +18,7 @@ module.exports = function createFixture(mark) {
     const reply=(value,status=200)=>{send(value,status);return true;};
     const body=async()=>{let text='';for await(const part of req)text+=part;return JSON.parse(text);};
     const key=req.method+' '+url.pathname;
+    const image=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAALQAAABYCAIAAADTKUqcAAABz0lEQVR4nO3dwUkDQRTH4U1IAZYgePakZViEDdmD9YglePDsyRK8iAjJP0LYmX0zft9RREbeb1/WhJjdzd3DAqfsT34VxME54iASB5E4iMRBJA4icRCJg0gcROIgEgeROIgOSw2vz9fnv+H+8b3XWfi22/Yl+z+bOKaSyeO4oIljKpktjlWy+E0ik9yQrl5Go59J7zjaTVEfAz+sdBueh5jBNkfPy9oKGSmO/tPSxxhxbDUnfazF0+d0j2Pby9fyqBtHhdlUOMPo9hNPpc5JBuWeg15xVLtYq51nLDYHkTjoEkfNHV7zVEOwOYjEQfs4Km/vymerzOYgEgeROIjEQXR4u/1Y1vC5lL7pW+vX/FdsDiJxEImDSBxE4qB9HFdPL0tVlc9Wmc1BJA56vZG64Ouf3l19MZuDSBz0iqPaDq92nrHYHHSMo87FWuckg9rPOpUKZxjdfsrZKGMV7jnYIo6tLl9rY4zN0X9OyhjpYaXntJQx6v8+b/qyiyzGviFtNz9lzPDXSospKqMdn7dC5JOaqBrHD5/xVlCVOCjI0+dE4iASB5E4iMRBJA4icRCJg0gcROIgEgeROIjEQSQOInEQiYNIHETiIBIHkThYki9T3mmUHTCnVgAAAABJRU5ErkJggg==','base64');
     switch(key) {
       case 'GET /api/mail/accounts':return reply({accounts:boxes,available:[]});
       case 'GET /api/mail/inbox':
@@ -26,12 +27,16 @@ module.exports = function createFixture(mark) {
           mark('comms-older');return reply({messages:[shared],nextCursor:null,unavailable:[]});
         }
         mark('comms-combined');return reply({messages:[owner],nextCursor:'older/+?',unavailable:[{accountId:'offline',label:'Unavailable desk'}]});
+      case 'GET /api/mail/accounts/review/messages/17/attachments/2': {
+        if(url.searchParams.get('folder')!=='inbox')return reply({},400);
+        mark('comms-inline-image');return reply(image);
+      }
       case 'GET /api/mail/accounts/review/messages/17':
       case 'GET /api/mail/accounts/studio/messages/17': {
         if(url.searchParams.get('folder')!=='inbox')return reply({},400);
         const item=key.includes('/review/')?shared:owner;
         mark('comms-read-'+item.accountId);
-        return reply({...item,text:'Body for '+item.accountLabel,attachments:[{id:'1',name:'sample.txt',mime:'text/plain',size:7}]});
+        return reply({...item,text:'Body for '+item.accountLabel,attachments:[{id:'1',name:'sample.txt',mime:'text/plain',size:7},...(item===shared?[{id:'2',name:'sample-layout.png',mime:'image/png',size:image.length}]:[])]});
       }
       case 'GET /api/mail/accounts/studio/messages': {
         const folder=url.searchParams.get('folder');
