@@ -27,6 +27,7 @@ function Check-VaultCancel {
 }
 
 $newNavigation = [version]($env:SESSION_TAG.Substring(1)) -ge [version]'0.1.19'
+$richChat = [version]($env:SESSION_TAG.Substring(1)) -ge [version]'0.1.20'
 if ($newNavigation) {
   $null=New-Item -ItemType File comms-empty-mail
   try {
@@ -206,11 +207,97 @@ Click 'Личные сообщения'
 Click 'Team peer'
 $null=Find-Item 'A sample from the team' 'Text'
 Require-Event 'comms-chat-read'
-Fill 'Сообщение' 'Synthetic team reply'
+if($richChat){
+  $null=Find-Item 'Original peer note' 'Text'
+  foreach($action in 'Редактировать сообщение','Удалить сообщение'){
+    if(Find-Item $action 'Button' 1){ throw "Peer message offers $action" }
+  }
+  (Find-Item 'Форматирование' 'CheckBox').GetCurrentPattern([Windows.Automation.TogglePattern]::Pattern).Toggle()
+  Fill 'Сообщение' '**Synthetic team reply**'
+  Add-Type -AssemblyName System.Drawing
+  $bitmap=[Drawing.Bitmap]::new(160,80)
+  try {
+    $graphics=[Drawing.Graphics]::FromImage($bitmap)
+    try { $graphics.Clear([Drawing.Color]::CornflowerBlue) } finally { $graphics.Dispose() }
+    [Windows.Forms.Clipboard]::SetImage($bitmap)
+    Click 'Вставить'
+  } finally {
+    [Windows.Forms.Clipboard]::Clear()
+    $bitmap.Dispose()
+  }
+} else {
+  Fill 'Сообщение' 'Synthetic team reply'
+}
 Click 'Отправить'
 Require-Event 'comms-chat-sent'
-$null=Find-Item 'Synthetic team reply' 'Text'
+if($richChat){
+  $null=Find-Item 'Synthetic team reply' 'Text'
+  Require-Event 'rich-inline-png'
+  function Require-ChatImage {
+    for($attempt=0;$attempt -lt 60;$attempt++){
+      $image=Find-Item '*.png*' 'Image' 1
+      if($image -and !$image.Current.IsOffscreen -and $image.Current.BoundingRectangle.Width -gt 1 -and
+          $image.Current.BoundingRectangle.Height -gt 1){ return }
+      Start-Sleep -Milliseconds 100
+    }
+    throw 'Sent PNG did not appear inline in the conversation'
+  }
+  Require-ChatImage
+} else {
+  $null=Find-Item 'Synthetic team reply' 'Text'
+}
 Save-Views 'chat'
+if($richChat){
+  function Require-ChatDraft([string]$expected){
+    $editor=Find-Item 'Сообщение' 'Edit'
+    if($editor.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).Current.Value -cne $expected){
+      throw "Expected chat composer to contain '$expected'"
+    }
+  }
+  function Require-ChatTextGone([string]$name){
+    for($attempt=0;$attempt -lt 60;$attempt++){
+      if(!(Find-Item $name 'Text' 1)){ return }
+      Start-Sleep -Milliseconds 100
+    }
+    throw "Conversation still shows '$name'"
+  }
+  Click 'Редактировать сообщение'
+  Require-ChatDraft '**Synthetic team reply**'
+  Fill 'Сообщение' 'Discard this edit'
+  Click 'Отменить'
+  Click 'Отменить изменения'
+  $null=Find-Item '*Synthetic team reply*' 'Text'
+  Click 'Редактировать сообщение'
+  Require-ChatDraft '**Synthetic team reply**'
+  Fill 'Сообщение' '**Edited team reply**'
+  Click 'Сохранить сообщение'
+  Require-Event 'rich-edited'
+  $null=Find-Item 'Edited team reply' 'Text'
+  Require-ChatTextGone '*Synthetic team reply*'
+  Require-ChatImage
+  Click 'Удалить сообщение'
+  Click 'Удалить для всех'
+  Require-Event 'rich-deleted'
+  Require-ChatTextGone '*Edited team reply*'
+  $null=Find-Item 'A sample from the team' 'Text'
+  if(Find-Item '*.png*' 'Image' 1){ throw 'Deleted message still shows its attachment' }
+  $draft='Keep this draft during peer updates'
+  Fill 'Сообщение' $draft
+  try {
+    $null=New-Item -ItemType File comms-peer-edit
+    Click 'Обновить'
+    $null=Find-Item 'Revised peer note' 'Text'
+    Require-ChatTextGone 'Original peer note'
+    Require-ChatDraft $draft
+    $null=New-Item -ItemType File comms-peer-delete
+    Click 'Обновить'
+    Require-Event 'rich-peer-delete-read'
+    $null=Find-Item 'A sample from the team' 'Text'
+    Require-ChatTextGone 'Revised peer note'
+    Require-ChatDraft $draft
+    Fill 'Сообщение' ''
+  } finally { Remove-Item comms-peer-edit,comms-peer-delete -ErrorAction SilentlyContinue }
+}
 # Interrupt a real read while a composer has unsaved input. No user message
 # may be sent by recovery, and the same editor must remain on the screen.
 $sentBefore=Count-Event 'comms-chat-sent'
@@ -268,6 +355,7 @@ Click 'Свернуть редактор'
 if ((Find-Item 'Написать комментарий' 'Edit').GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).Current.Value -ne 'Unsent sample comment') { throw 'Inline editor lost its draft after collapse' }
 Fill 'Написать комментарий' ''
 if (Count-Event 'unexpected-comms-call') { throw 'Unexpected communications request' }
+if($richChat -and (Count-Event 'rich-create-attempt') -ne 1){ throw 'Expected exactly one rich chat send attempt' }
 Write-Host 'Personal chat read, send, redisplay and linked task navigation passed'
 
 if($boardFailure){throw $boardFailure}

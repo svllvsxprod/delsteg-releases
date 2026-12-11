@@ -10,6 +10,47 @@ module.exports = function createFixture(mark) {
   const owner = sample('studio','Personal review'), shared = sample('review','Team review');
   const firstMessage = {id:'fixture1',sender:'Peer',text:'A sample from the team',taskId:'orbit-42',createdAt:'2026-01-20T09:00:00Z'};
   const messages=[firstMessage];
+  const [major,minor,patch]=(process.env.SESSION_TAG || '').slice(1).split('.').map(Number);
+  const richChat=major>0 || minor>1 || (minor===1 && patch>=20);
+  let conversationVersion=1;
+  const capabilities={richMessages:true};
+  const peerUpdate={...firstMessage,id:'peer-update',taskId:null,text:'Original peer note',revision:1,
+    format:'plain',attachments:[],createdAt:'2026-01-20T08:59:00Z'};
+  if(richChat){
+    Object.assign(firstMessage,{revision:1,format:'plain',attachments:[]});
+    messages.unshift(peerUpdate);
+  }
+  // Both chat reads see the same peer-side change, including polls before manual refresh.
+  function chatState(){
+    if(!richChat)return {};
+    const fs=require('node:fs');
+    if(messages.includes(peerUpdate)){
+      if(peerUpdate.revision===1 && fs.existsSync('comms-peer-edit')){
+        peerUpdate.text='Revised peer note';
+        peerUpdate.revision++;
+        conversationVersion++;
+      }
+      if(fs.existsSync('comms-peer-delete')){
+        messages.splice(messages.indexOf(peerUpdate),1);
+        conversationVersion++;
+      }
+    }
+    return {capabilities,conversationVersion};
+  }
+  const files=new Map();
+  let nextFile=1;
+  function parseAttachments(items,current=[]){
+    if(!Array.isArray(items) || items.length!==1)return null;
+    const item=items[0];
+    if(!item)return null;
+    if(item.id)return current.some(file=>file.id===item.id)?current:null;
+    if(item.mime!=='image/png' || typeof item.name!=='string' || !item.name || typeof item.data!=='string')return null;
+    const data=Buffer.from(item.data.replace(/^data:image\/png;base64,/,''),'base64');
+    if(!data.subarray(0,8).equals(Buffer.from('89504e470d0a1a0a','hex')))return null;
+    const id='png-'+nextFile++;
+    files.set(id,data);
+    return [{id,name:item.name,mime:item.mime,size:data.length}];
+  }
   const note={id:'qa-note',revision:1,title:'Window sample note',type:'text',body:'Initial sample'};
   let sent=false, draft=false;
   const uuid = value => typeof value==='string' && /^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(value);
@@ -63,20 +104,69 @@ module.exports = function createFixture(mark) {
         if(value.subject!=='Draft from fixture'||value.text!=='Unsent test note')return reply({},400);
         draft=true;mark('comms-draft');return reply({ok:true});
       }
-      case 'GET /api/chat':return reply({people:[{username:'Peer',name:'Team peer'}],threads:[]});
-      case 'GET /api/chat/Peer/messages':return reply({messages,nextCursor:null});
+      case 'GET /api/chat':return reply({...chatState(),people:[{username:'Peer',name:'Team peer'}],threads:[]});
+      case 'GET /api/chat/Peer/messages': {
+        const state=chatState();
+        if(richChat && !messages.includes(peerUpdate))mark('rich-peer-delete-read');
+        return reply({...state,messages,nextCursor:null});
+      }
       case 'POST /api/chat/Peer/read': {
         const value=await body();
-        if(value.throughId!==firstMessage.id)return reply({},400);
+        const readable=richChat?messages:[firstMessage];
+        if(!readable.some(message=>message.id===value.throughId))return reply({},400);
         mark('comms-chat-read');return reply({ok:true});
       }
       case 'POST /api/chat/Peer/messages': {
         const value=await body();
+        if(richChat){
+          mark('rich-create-attempt');
+          if(!uuid(value.requestId) || value.text!=='**Synthetic team reply**' ||
+              typeof value.format!=='string' || !value.format || /^(plain|text)$/i.test(value.format) ||
+              value.taskId || value.checklistItemId || messages.some(message=>message.id==='fixture2'))return reply({},400);
+          const attachments=parseAttachments(value.attachments);
+          if(!attachments)return reply({},400);
+          const message={id:'fixture2',sender:'Sample',text:value.text,format:value.format,attachments,
+            revision:1,taskId:null,checklistItemId:null,createdAt:'2026-01-20T09:01:00Z'};
+          messages.push(message);
+          conversationVersion++;
+          mark('comms-chat-sent');
+          return reply(message);
+        }
         if(value.text!=='Synthetic team reply'||!uuid(value.requestId)||messages.length!==1)return reply({},400);
         const message={id:'fixture2',sender:'Sample',text:value.text,taskId:null,createdAt:'2026-01-20T09:01:00Z'};
         messages.push(message);mark('comms-chat-sent');return reply(message);
       }
-      default:mark('unexpected-comms-call');return reply({},404);
+      default: {
+        const route=richChat && /^\/api\/chat\/Peer\/messages\/([^/]+)(?:\/attachments\/([^/]+))?$/.exec(url.pathname);
+        if(route){
+          const message=messages.find(message=>message.id===route[1]);
+          if(!message)return reply({},404);
+          if(req.method==='GET' && route[2] && message.attachments.some(file=>file.id===route[2])){
+            mark('rich-inline-png');
+            return reply(files.get(route[2]));
+          }
+          if(!route[2] && ['PATCH','DELETE'].includes(req.method)){
+            if(message.sender!=='Sample')return reply({},403);
+            const value=await body();
+            if(value.revision!==message.revision)return reply({},409);
+            if(req.method==='DELETE'){
+              messages.splice(messages.indexOf(message),1);
+              conversationVersion++;
+              mark('rich-deleted');
+              return reply({ok:true});
+            }
+            if(value.text!=='**Edited team reply**' || value.format!==message.format ||
+                value.taskId || value.checklistItemId)return reply({},400);
+            const attachments=parseAttachments(value.attachments,message.attachments);
+            if(!attachments)return reply({},400);
+            Object.assign(message,{text:value.text,attachments,revision:message.revision+1});
+            conversationVersion++;
+            mark('rich-edited');
+            return reply(message);
+          }
+        }
+        mark('unexpected-comms-call');return reply({},404);
+      }
     }
   };
 };
