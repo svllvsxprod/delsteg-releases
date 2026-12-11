@@ -101,7 +101,8 @@ module.exports = function createFixture(mark) {
         if(url.searchParams.get('folder')!=='inbox')return reply({},400);
         const item=key.includes('/review/')?shared:owner;
         mark('comms-read-'+item.accountId);
-        return reply({...item,text:'Body for '+item.accountLabel,attachments:[{id:'1',name:'sample.txt',mime:'text/plain',size:7},...(item===shared?[{id:'2',name:'sample-layout.png',mime:'image/png',size:image.length}]:[])]});
+        const readingBody=richChat && item===owner ? '. '+('A project update covers the current work, open questions and planned dates. '.repeat(9)) : '';
+        return reply({...item,text:'Body for '+item.accountLabel+readingBody,attachments:[{id:'1',name:'sample.txt',mime:'text/plain',size:7},...(item===shared?[{id:'2',name:'sample-layout.png',mime:'image/png',size:image.length}]:[])]});
       }
       case 'GET /api/mail/accounts/studio/messages': {
         const folder=url.searchParams.get('folder');

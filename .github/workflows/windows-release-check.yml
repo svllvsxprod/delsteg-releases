@@ -621,6 +621,7 @@ jobs:
           using System.Runtime.InteropServices;
           public static class FocusProbe {
             [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+            [DllImport("user32.dll")] public static extern uint GetDpiForWindow(IntPtr window);
             [DllImport("user32.dll")] static extern int ChangeDisplaySettingsW(byte[] mode,uint flags);
             public static int WideDesktop() {
               // DEVMODEW with DM_PELSWIDTH and DM_PELSHEIGHT, temporary on this hosted runner.
@@ -773,7 +774,7 @@ jobs:
           '@ | Set-Content -Encoding ASCII fixture.cjs
           function Save-Views([string]$screen) {
             if ($env:SCREENS -ne 'true') { return }
-            if ($screen -notin 'home','projects','board','task','inbox','mail-all','mail-image','chat','chat-empty','notes','notes-empty','documents-empty','infrastructure','comment-editor','mail-empty','project-cover') { throw 'Unexpected view' }
+            if ($screen -notin 'home','projects','board','task','inbox','mail-all','mail-image','long-mail','chat','chat-empty','notes','notes-empty','documents-empty','infrastructure','comment-editor','mail-empty','project-cover') { throw 'Unexpected view' }
             $dir=Join-Path $env:RUNNER_TEMP 'sample-views'
             $null=New-Item -ItemType Directory -Force $dir
             $handle=$proc.MainWindowHandle

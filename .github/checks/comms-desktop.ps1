@@ -243,11 +243,32 @@ if($newNavigation) {
 }
 Open-MailRow 'Personal review'
 Require-Event 'comms-read-studio'
-$null=Find-Item 'Body for Studio desk' 'Text'
+$null=Find-Item 'Body for Studio desk*' 'Text'
+if($richChat){
+  $originalRect=$window.Current.BoundingRectangle
+  $scale=[FocusProbe]::GetDpiForWindow($proc.MainWindowHandle)/96.0
+  $heights=@()
+  try{
+    foreach($width in 850,1400){
+      [void][FocusProbe]::MoveWindow($proc.MainWindowHandle,0,0,$width,760,$true)
+      Start-Sleep -Milliseconds 450
+      $body=(Find-Item 'Body for Studio desk*' 'Text').Current.BoundingRectangle
+      $scrollId=[Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::AutomationIdProperty,'Scroll')
+      $reader=$window.FindFirst([Windows.Automation.TreeScope]::Descendants,$scrollId).Current.BoundingRectangle
+      if($body.Width/$scale -gt 682 -or $body.Width/$scale -lt 280 -or $body.Left-$reader.Left -lt (15*$scale) -or
+          $reader.Right-$body.Right -lt (15*$scale) -or $body.Height/$scale -lt 80){
+        throw "Long mail readability at $width pixels, body $body and pane $reader"
+      }
+      $heights+=($body.Height/$scale)
+    }
+    if($heights[0] -le $heights[1]){throw 'Long mail did not reflow in the narrower window'}
+    Save-Views 'long-mail'
+  }finally{[void][FocusProbe]::MoveWindow($proc.MainWindowHandle,[int]$originalRect.X,[int]$originalRect.Y,[int]$originalRect.Width,[int]$originalRect.Height,$true)}
+}
 Click 'Ответить'
 if($newNavigation) {
   Click 'Отмена'
-  $null=Find-Item 'Body for Studio desk' 'Text'
+  $null=Find-Item 'Body for Studio desk*' 'Text'
   $null=Find-Item '*Все входящие' 'Button'
   Click 'Ответить'
 }
