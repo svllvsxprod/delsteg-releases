@@ -468,7 +468,14 @@ Click 'Свернуть редактор'
 if ((Find-Item 'Написать комментарий' 'Edit').GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).Current.Value -ne 'Unsent sample comment') { throw 'Inline editor lost its draft after collapse' }
 Fill 'Написать комментарий' ''
 if (Count-Event 'unexpected-comms-call') { throw 'Unexpected communications request' }
-if($richChat -and (Count-Event 'rich-create-attempt') -ne 1){ throw 'Expected exactly one rich chat send attempt' }
+if($richChat){
+  $attempts=Count-Event 'rich-create-attempt'
+  $rejected=Count-Event 'rich-rollback-404'
+  $sent=Count-Event 'comms-chat-sent'
+  if($rejected -ne 1 -or $sent -ne 1 -or $attempts -ne ($rejected+$sent)){
+    throw "Expected one rollback rejection and one explicit successful retry. Requests=$attempts rejected=$rejected sent=$sent"
+  }
+}
 Write-Host 'Personal chat read, send, redisplay and linked task navigation passed'
 
 if($boardFailure){throw $boardFailure}

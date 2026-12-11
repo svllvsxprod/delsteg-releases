@@ -13,6 +13,7 @@ module.exports = function createFixture(mark) {
   const [major,minor,patch]=(process.env.SESSION_TAG || '').slice(1).split('.').map(Number);
   const richChat=major>0 || minor>1 || (minor===1 && patch>=20);
   let conversationVersion=1;
+  let rejectedRequestId=null;
   const capabilities={richMessages:true};
   const peerUpdate={...firstMessage,id:'peer-update',taskId:null,text:'Original peer note',revision:1,
     format:'plain',attachments:[],createdAt:'2026-01-20T08:59:00Z'};
@@ -139,7 +140,10 @@ module.exports = function createFixture(mark) {
         const value=await body();
         if(richChat){
           mark('rich-create-attempt');
-          if(require('node:fs').existsSync('comms-old-compose')){mark('rich-rollback-404');return reply({},404);}
+          if(require('node:fs').existsSync('comms-old-compose')){
+            rejectedRequestId=value.requestId;mark('rich-rollback-404');return reply({},404);
+          }
+          if(rejectedRequestId!==null && rejectedRequestId!==value.requestId)return reply({},409);
           if(!uuid(value.requestId) || value.text!=='**Synthetic team reply**' ||
               typeof value.format!=='string' || !value.format || /^(plain|text)$/i.test(value.format) ||
               value.taskId || value.checklistItemId || messages.some(message=>message.id==='fixture2'))return reply({},400);
