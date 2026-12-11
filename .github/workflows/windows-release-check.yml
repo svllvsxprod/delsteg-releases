@@ -773,7 +773,7 @@ jobs:
           '@ | Set-Content -Encoding ASCII fixture.cjs
           function Save-Views([string]$screen) {
             if ($env:SCREENS -ne 'true') { return }
-            if ($screen -notin 'home','projects','board','task','inbox','mail-all','mail-image','chat','mail-empty','project-cover') { throw 'Unexpected view' }
+            if ($screen -notin 'home','projects','board','task','inbox','mail-all','mail-image','chat','chat-empty','notes','notes-empty','documents-empty','infrastructure','comment-editor','mail-empty','project-cover') { throw 'Unexpected view' }
             $dir=Join-Path $env:RUNNER_TEMP 'sample-views'
             $null=New-Item -ItemType Directory -Force $dir
             $handle=$proc.MainWindowHandle

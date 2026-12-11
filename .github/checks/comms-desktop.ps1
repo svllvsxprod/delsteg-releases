@@ -73,6 +73,7 @@ if ($newNavigation) {
   if ($query.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).Current.Value -ne 'Orbit') { throw 'Cover reader discarded project search' }
   Fill 'Поиск по проектам' ''
   Click 'Заметки'
+  if($richChat){ Save-Views 'notes' }
   Fill 'Найти' 'Window sample'
   Click 'Изменить'
   Fill 'Текст' 'Edited sample body'
@@ -81,6 +82,65 @@ if ($newNavigation) {
   $query=Find-Item 'Найти' 'Edit'
   if ($query.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).Current.Value -ne 'Window sample') { throw 'Editing a note cleared the search' }
   $null=Find-Item 'Edited sample body' 'Text'
+  if($richChat){
+    function Check-LibraryEmpty([string]$title,[string]$action){
+      $hint=Find-Item $title 'Text'
+      $button=Find-Item $action
+      $a=$hint.Current.BoundingRectangle
+      $b=$button.Current.BoundingRectangle
+      if($a.Width -lt 1 -or $b.Width -lt 1 -or [Math]::Abs(($a.X+$a.Width/2)-($b.X+$b.Width/2)) -gt 5 -or
+          ($b.Top-$a.Bottom) -lt -1 -or ($b.Top-$a.Bottom) -gt 36){ throw "Detached empty state: $title / $action" }
+    }
+    function Invoke-Ancestor([string]$label,$patternId){
+      $node=Find-Item $label 'Text'
+      while($node -and $node.Current.ControlType -ne [Windows.Automation.ControlType]::Window){
+        $control=$null
+        if($node.TryGetCurrentPattern($patternId,[ref]$control)){
+          if($patternId -eq [Windows.Automation.ExpandCollapsePattern]::Pattern){
+            if($control.Current.ExpandCollapseState -ne [Windows.Automation.ExpandCollapseState]::Expanded){ $control.Expand() }
+          }else{ $control.Invoke() }
+          Start-Sleep -Milliseconds 300
+          return
+        }
+        $node=[Windows.Automation.TreeWalker]::RawViewWalker.GetParent($node)
+      }
+      throw "Missing action for '$label'"
+    }
+    Click 'Команда'
+    $null=Find-Item 'Активные задачи по участникам' 'Text'
+    Invoke-Ancestor 'Sample*·*1' ([Windows.Automation.ExpandCollapsePattern]::Pattern)
+    Invoke-Ancestor 'Peer*·*1' ([Windows.Automation.ExpandCollapsePattern]::Pattern)
+    if((Find-Item 'Old assignment' 'Text' 1) -or (Find-Item 'Deferred assignment' 'Text' 1)){ throw 'Inactive task in team directory' }
+    Invoke-Ancestor 'Paint the moon' ([Windows.Automation.InvokePattern]::Pattern)
+    Click '*К команде'
+    $null=Find-Item 'Paint the moon' 'Text'
+    Click 'Инфраструктура'
+    Fill 'Найти' 'orbit.example.invalid'
+    $null=Find-Item 'Example host' 'Text'
+    Fill 'Найти' ''
+    Save-Views 'infrastructure'
+    Click 'Привязать'
+    $null=Find-Item 'Привязать проект «Other»' 'Text'
+    Fill 'Роль' 'secondary-role'
+    Fill 'Адрес' 'other.example.invalid'
+    Click 'Привязать'
+    Require-Event 'sample-bound'
+    Fill 'Найти' 'secondary-role'
+    $null=Find-Item 'Example host' 'Text'
+    $null=Find-Item '*Other*secondary-role*other.example.invalid*' 'Text'
+    Fill 'Найти' ''
+    if(Find-Item 'Привязать' 'Button' 1){ throw 'Bound project still appears unassigned' }
+    Click 'Документы'
+    Check-LibraryEmpty 'Документов пока нет' 'Добавить документ'
+    if(Find-Item 'Разблокировать изображения' 'Button' 1){ throw 'Empty library offers to unlock nonexistent images' }
+    Save-Views 'documents-empty'
+    $null=New-Item -ItemType File comms-empty-notes
+    try{
+      Click 'Заметки'
+      Check-LibraryEmpty 'Заметок пока нет' 'Новая заметка'
+      Save-Views 'notes-empty'
+    }finally{ Remove-Item comms-empty-notes -ErrorAction SilentlyContinue }
+  }
   $null=New-Item -ItemType File comms-long-board
   try {
     Click 'Трекер'
@@ -204,6 +264,13 @@ $null=Find-Item 'Draft from fixture' 'Text'
 Write-Host 'Combined mail, pagination, partial mailbox error, duplicate message IDs, read-only visibility, owner reply and draft passed'
 
 Click 'Личные сообщения'
+if($richChat){
+  Click 'New colleague'
+  $null=Find-Item 'Начните переписку с New colleague' 'Text'
+  $null=Find-Item 'Сообщение' 'Edit'
+  Save-Views 'chat-empty'
+  Click '*К диалогам'
+}
 Click 'Team peer'
 $null=Find-Item 'A sample from the team' 'Text'
 Require-Event 'comms-chat-read'
@@ -225,6 +292,14 @@ if($richChat){
     [Windows.Forms.Clipboard]::Clear()
     $bitmap.Dispose()
   }
+  $null=New-Item -ItemType File comms-old-compose
+  try {
+    Click 'Отправить'
+    Require-Event 'rich-rollback-404'
+    if((Find-Item 'Сообщение' 'Edit').GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).Current.Value -cne '**Synthetic team reply**'){throw 'Unknown rich endpoint cleared the draft on rollback'}
+    $null=Find-Item '*.png*' 'Image'
+    if(Count-Event 'comms-chat-sent'){throw 'Rich draft fell back to legacy send on rollback'}
+  }finally{Remove-Item comms-old-compose -ErrorAction SilentlyContinue}
 } else {
   Fill 'Сообщение' 'Synthetic team reply'
 }
@@ -348,6 +423,7 @@ if($newNavigation){
   if($caption -and !$caption.Current.IsOffscreen){ throw 'Escape did not close the gallery' }
   Write-Host 'Escape closed the image gallery and returned focus to its opener.'
 }
+if($richChat){ Save-Views 'comment-editor' }
 Fill 'Написать комментарий' 'Unsent sample comment'
 Click 'Развернуть редактор'
 foreach($name in 'Файлы','Фото','Вставить'){ $null=Find-Item $name }

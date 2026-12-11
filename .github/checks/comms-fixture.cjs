@@ -52,17 +52,32 @@ module.exports = function createFixture(mark) {
     return [{id,name:item.name,mime:item.mime,size:data.length}];
   }
   const note={id:'qa-note',revision:1,title:'Window sample note',type:'text',body:'Initial sample'};
+  const sampleServer={id:'demo-host',title:'Example host',revision:3,provider:'Example provider',description:'Synthetic host',
+    addresses:['host.example.invalid'],deployments:[{projectId:'orbit',role:'initial-role',address:'orbit.example.invalid'}]};
+  const assigned={id:'orbit-42',number:42,projectId:'orbit',title:'Paint the moon',status:'doing',assignees:['Sample','Peer']};
   let sent=false, draft=false;
   const uuid = value => typeof value==='string' && /^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(value);
   return async function serve(req,send) {
     const url=new URL(req.url,'https://localhost');
-    if(!/^\/api\/(mail|chat)(\/|$)/.test(url.pathname)&&!['/api/projects/orbit/preview','/api/workspace','/api/notes/qa-note','/api/tasks/orbit-42/attachments/gallery'].includes(url.pathname))return false;
+    if(!/^\/api\/(mail|chat)(\/|$)/.test(url.pathname)&&!['/api/projects/orbit/preview','/api/workspace','/api/notes/qa-note','/api/servers/demo-host','/api/tasks/orbit-42/attachments/gallery'].includes(url.pathname))return false;
     const reply=(value,status=200)=>{send(value,status);return true;};
     const body=async()=>{let text='';for await(const part of req)text+=part;return JSON.parse(text);};
     const key=req.method+' '+url.pathname;
     const image=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAALQAAABYCAIAAADTKUqcAAABz0lEQVR4nO3dwUkDQRTH4U1IAZYgePakZViEDdmD9YglePDsyRK8iAjJP0LYmX0zft9RREbeb1/WhJjdzd3DAqfsT34VxME54iASB5E4iMRBJA4icRCJg0gcROIgEgeROIgOSw2vz9fnv+H+8b3XWfi22/Yl+z+bOKaSyeO4oIljKpktjlWy+E0ik9yQrl5Go59J7zjaTVEfAz+sdBueh5jBNkfPy9oKGSmO/tPSxxhxbDUnfazF0+d0j2Pby9fyqBtHhdlUOMPo9hNPpc5JBuWeg15xVLtYq51nLDYHkTjoEkfNHV7zVEOwOYjEQfs4Km/vymerzOYgEgeROIjEQXR4u/1Y1vC5lL7pW+vX/FdsDiJxEImDSBxE4qB9HFdPL0tVlc9Wmc1BJA56vZG64Ouf3l19MZuDSBz0iqPaDq92nrHYHHSMo87FWuckg9rPOpUKZxjdfsrZKGMV7jnYIo6tLl9rY4zN0X9OyhjpYaXntJQx6v8+b/qyiyzGviFtNz9lzPDXSospKqMdn7dC5JOaqBrHD5/xVlCVOCjI0+dE4iASB5E4iMRBJA4icRCJg0gcROIgEgeROIjEQSQOInEQiYNIHETiIBIHkThYki9T3mmUHTCnVgAAAABJRU5ErkJggg==','base64');
     switch(key) {
-      case 'GET /api/workspace':return reply({notes:[note]});
+      case 'GET /api/workspace':return reply({notes:require('node:fs').existsSync('comms-empty-notes')?[]:[note],
+        ...(richChat?{servers:[sampleServer],tasks:[assigned,{...assigned,id:'done',title:'Old assignment',status:'done'},
+          {...assigned,id:'backlog',title:'Deferred assignment',status:'backlog'}]}:{})});
+      case 'PUT /api/servers/demo-host': {
+        const value=await body();
+        if(value.revision!==sampleServer.revision || value.title!==sampleServer.title || value.provider!==sampleServer.provider ||
+            value.description!==sampleServer.description || JSON.stringify(value.addresses)!==JSON.stringify(sampleServer.addresses) ||
+            value.deployments?.length!==2 || JSON.stringify(value.deployments[0])!==JSON.stringify(sampleServer.deployments[0]) ||
+            value.deployments[1].projectId!=='other'||value.deployments[1].role!=='secondary-role'||value.deployments[1].address!=='other.example.invalid')return reply({},409);
+        sampleServer.deployments=value.deployments;
+        sampleServer.revision++;
+        mark('sample-bound');return reply({ok:true});
+      }
       case 'PUT /api/notes/qa-note': {
         const value=await body();
         if(value.revision!==note.revision||value.title!==note.title)return reply({},409);
@@ -104,7 +119,8 @@ module.exports = function createFixture(mark) {
         if(value.subject!=='Draft from fixture'||value.text!=='Unsent test note')return reply({},400);
         draft=true;mark('comms-draft');return reply({ok:true});
       }
-      case 'GET /api/chat':return reply({...chatState(),people:[{username:'Peer',name:'Team peer'}],threads:[]});
+      case 'GET /api/chat':return reply({...chatState(),people:[{username:'Peer',name:'Team peer'},...(richChat?[{username:'New',name:'New colleague'}]:[])],threads:[]});
+      case 'GET /api/chat/New/messages':return reply({messages:[],nextCursor:null,capabilities,conversationVersion:0});
       case 'GET /api/chat/Peer/messages': {
         const state=chatState();
         if(richChat && !messages.includes(peerUpdate))mark('rich-peer-delete-read');
@@ -116,10 +132,13 @@ module.exports = function createFixture(mark) {
         if(!readable.some(message=>message.id===value.throughId))return reply({},400);
         mark('comms-chat-read');return reply({ok:true});
       }
+      case 'POST /api/chat/Peer/messages/compose':
       case 'POST /api/chat/Peer/messages': {
+        if(richChat!==url.pathname.endsWith('/compose'))return reply({},404);
         const value=await body();
         if(richChat){
           mark('rich-create-attempt');
+          if(require('node:fs').existsSync('comms-old-compose')){mark('rich-rollback-404');return reply({},404);}
           if(!uuid(value.requestId) || value.text!=='**Synthetic team reply**' ||
               typeof value.format!=='string' || !value.format || /^(plain|text)$/i.test(value.format) ||
               value.taskId || value.checklistItemId || messages.some(message=>message.id==='fixture2'))return reply({},400);
