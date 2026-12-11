@@ -556,6 +556,13 @@ jobs:
           if-no-files-found: warn
           retention-days: 1
 
+      - name: Load public installer test fixtures
+        if: inputs.session
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          sparse-checkout: .github/checks
+          persist-credentials: false
+
       - name: Check isolated sign-in, protected storage and navigation
         if: inputs.session
         timeout-minutes: 10
@@ -621,6 +628,7 @@ jobs:
           const {PASS,CODE}=process.env;
           let token='',origin='',read=false,config=null,records=[];
           const mark=name=>fs.appendFileSync('events',name+'\n');
+          const comms=require(require('node:path').join(process.env.GITHUB_WORKSPACE,'.github','checks','comms-fixture.cjs'))(mark);
           const guest={requiresSecondFactor:true};
           const account={user:'Sample',users:['Sample','Peer'],sessionBinding:random()};
           const project={id:'orbit',title:'Orbit',description:'Sample collection',category:'Demo',revision:1};
@@ -673,6 +681,7 @@ jobs:
                 mark('login');return send(account);
               }
               if(!authenticated)return send({},401);
+              if(await comms(req,send))return;
               switch(path){
                 case '/api/vault/config':return send({config});
                 case '/api/vault':return send({config,records});
@@ -713,7 +722,7 @@ jobs:
           '@ | Set-Content -Encoding ASCII fixture.cjs
           function Save-Views([string]$screen) {
             if ($env:SCREENS -ne 'true') { return }
-            if ($screen -notin 'home','projects','board','task','inbox') { throw 'Unexpected view' }
+            if ($screen -notin 'home','projects','board','task','inbox','mail-all','chat') { throw 'Unexpected view' }
             $dir=Join-Path $env:RUNNER_TEMP 'sample-views'
             $null=New-Item -ItemType Directory -Force $dir
             $handle=$proc.MainWindowHandle
@@ -941,6 +950,9 @@ jobs:
             Require-Event read
             $null=Find-Item $labels.copy
             Write-Host 'Notification detail to linked task and comment route passed'
+            if ([version]($env:SESSION_TAG.Substring(1)) -ge [version]'0.1.17') {
+              . (Join-Path $env:GITHUB_WORKSPACE '.github/checks/comms-desktop.ps1')
+            }
             Click $labels.vault
             Click $labels.setup
             Secret-Input $labels.one $master
