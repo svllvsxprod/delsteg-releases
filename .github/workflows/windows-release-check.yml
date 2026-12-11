@@ -560,7 +560,7 @@ jobs:
         if: inputs.session
         timeout-minutes: 10
         env:
-          CHECK_ACTIONS: ${{ inputs.tag == 'v0.1.9' }}
+          SESSION_TAG: ${{ inputs.tag }}
           SCREENS: ${{ inputs.screens }}
           LABELS: >-
             {"light":"Светлая","graphite":"Графитовая","dark":"Тёмная","server":"Адрес сервера","continue":"Продолжить","login":"Логин","password":"Пароль",
@@ -892,7 +892,7 @@ jobs:
             Save-Views home
             Click $labels.projects
             Save-Views projects
-            if ($env:CHECK_ACTIONS -eq 'true') {
+            if ([version]($env:SESSION_TAG.Substring(1)) -ge [version]'0.1.9') {
               Click $labels.actions
               $null=Find-Item $labels.edit
               $button=Find-Item $labels.placement
