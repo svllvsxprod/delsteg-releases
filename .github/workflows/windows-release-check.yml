@@ -50,17 +50,67 @@ permissions:
   contents: read
 
 jobs:
+  stage-draft:
+    if: inputs.draft_release_id != '' && github.repository == 'svllvsxprod/delsteg-releases' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    timeout-minutes: 5
+    steps:
+      - name: Read candidate bytes from the private draft
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DRAFT_ID: ${{ inputs.draft_release_id }}
+          TAG: ${{ inputs.tag }}
+          CANDIDATE_TAG: ${{ inputs.candidate_tag }}
+        run: |
+          set -euo pipefail
+          [[ "$DRAFT_ID" =~ ^[1-9][0-9]{0,15}$ && "$TAG" =~ ^v[0-9]+[.][0-9]+[.][0-9]+$ && -z "$CANDIDATE_TAG" ]]
+          endpoint="repos/svllvsxprod/delsteg-releases/releases"
+          gh api "$endpoint/$DRAFT_ID" > "$RUNNER_TEMP/draft.json"
+          jq -e --arg id "$DRAFT_ID" --arg tag "$TAG" --arg sha "$GITHUB_SHA"             '.draft and (.id|tostring)==$id and .tag_name==$tag and .target_commitish==$sha' "$RUNNER_TEMP/draft.json"
+          mkdir "$RUNNER_TEMP/candidate"
+          for name in delsteg-updates.json Delsteg-Windows-x64.exe; do
+            row=$(jq -cer --arg name "$name" '[.assets[]|select(.name==$name and .state=="uploaded")]|select(length==1)|first' "$RUNNER_TEMP/draft.json")
+            id=$(jq -er .id <<<"$row")
+            digest=$(jq -er .digest <<<"$row")
+            size=$(jq -er .size <<<"$row")
+            [[ "$id" =~ ^[0-9]+$ && "$digest" =~ ^sha256:[a-f0-9]{64}$ && "$size" -gt 0 && "$size" -le 536870912 ]]
+            gh api -H 'Accept: application/octet-stream' "$endpoint/assets/$id" > "$RUNNER_TEMP/candidate/$name"
+            [[ "$(stat -c %s "$RUNNER_TEMP/candidate/$name")" == "$size" ]]
+            echo "${digest#sha256:}  $RUNNER_TEMP/candidate/$name" | sha256sum --check --strict
+          done
+      - name: Pass the candidate to the read-only Windows job
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: draft-windows-payload
+          path: ${{ runner.temp }}/candidate/
+          retention-days: 1
+          compression-level: 0
+          if-no-files-found: error
+
   windows:
-    if: github.repository == 'svllvsxprod/delsteg-releases' && github.ref == 'refs/heads/main'
+    needs: stage-draft
+    if: always() && !cancelled() && github.repository == 'svllvsxprod/delsteg-releases' && github.ref == 'refs/heads/main' && (needs.stage-draft.result == 'success' || (needs.stage-draft.result == 'skipped' && inputs.draft_release_id == ''))
+    permissions:
+      contents: read
+      actions: read
     runs-on: windows-2025
     timeout-minutes: 12
     steps:
+      - name: Receive the unexecuted candidate
+        if: inputs.draft_release_id != ''
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh run download $env:GITHUB_RUN_ID -R svllvsxprod/delsteg-releases -n draft-windows-payload -D (Join-Path $env:RUNNER_TEMP candidate)
       - name: Verify the release with the pinned P-256 key
         shell: pwsh
         env:
           CANDIDATE_TAG: ${{ inputs.candidate_tag }}
           DRAFT_ID: ${{ inputs.draft_release_id }}
-          GH_DRAFT_TOKEN: ${{ inputs.draft_release_id && github.token || '' }}
           TAG: ${{ inputs.tag }}
           PREVIOUS: ${{ inputs.previous }}
         run: |
@@ -72,38 +122,20 @@ jobs:
           const key = crypto.createPublicKey({format:'der', type:'spki', key:Buffer.from(
             'MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEEcdykg2dnrD3pqHg8e7jkLAU5bD2L+tQ8Z5gn2vnYu+VsFErBJ6ycOGE5s6Piabqw5R+4X6DmccCcNfNJgnCcA==','base64')});
           function check(ok) { if (!ok) throw Error('Release verification failed'); }
-          const api = 'https://api.github.com/repos/svllvsxprod/delsteg-releases';
-          let draft;
-          function githubHeaders(accept) {
-            return { 'Accept': accept, 'Authorization': 'Bearer '+process.env.GH_DRAFT_TOKEN,
-              'X-GitHub-Api-Version': '2022-11-28' };
-          }
-          async function draftAssetURL(name) {
-            const id = process.env.DRAFT_ID;
-            check(/^[1-9][0-9]{0,15}$/.test(id) && !process.env.CANDIDATE_TAG);
-            if (!draft) {
-              const response = await fetch(api+'/releases/'+id, {redirect:'error',
-                headers:githubHeaders('application/vnd.github+json'), signal:AbortSignal.timeout(30000)});
-              check(response.ok);
-              draft = await response.json();
-              check(draft.draft === true && draft.tag_name === TAG && String(draft.id) === id &&
-                draft.target_commitish === process.env.GITHUB_SHA && Array.isArray(draft.assets));
-            }
-            const ids = draft.assets.filter(asset => asset.name === name && asset.state === 'uploaded');
-            check(ids.length === 1 && Number.isSafeInteger(ids[0].id) && ids[0].id > 0);
-            return new URL(api+'/releases/assets/'+ids[0].id);
-          }
           async function download(tag, name, limit) {
             const release = tag===TAG && process.env.CANDIDATE_TAG || tag;
             check(/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,90}$/.test(release));
-            const fromDraft = tag === TAG && !!process.env.DRAFT_ID;
-            let url = fromDraft ? await draftAssetURL(name) :
-              new URL('https://github.com/svllvsxprod/delsteg-releases/releases/download/'+release+'/'+name);
+            if (tag === TAG && process.env.DRAFT_ID) {
+              check(['Delsteg-Windows-x64.exe','delsteg-updates.json'].includes(name));
+              const file=path.join(RUNNER_TEMP,'candidate',name);
+              const size=fs.statSync(file).size;
+              check(size>0 && size<=limit);
+              return fs.readFileSync(file);
+            }
+            let url = new URL('https://github.com/svllvsxprod/delsteg-releases/releases/download/'+release+'/'+name);
             for(let hop=0; hop<5; hop++) {
-              const trustedAPI = fromDraft && hop === 0 && url.origin === 'https://api.github.com';
-              check(url.protocol==='https:' && (trustedAPI || ['github.com','release-assets.githubusercontent.com','objects.githubusercontent.com'].includes(url.host)));
-              const res = await fetch(url,{redirect:'manual',signal:AbortSignal.timeout(240000),
-                headers:trustedAPI ? githubHeaders('application/octet-stream') : undefined});
+              check(url.protocol==='https:' && ['github.com','release-assets.githubusercontent.com','objects.githubusercontent.com'].includes(url.host));
+              const res = await fetch(url,{redirect:'manual',signal:AbortSignal.timeout(240000)});
               if ([301,302,303,307,308].includes(res.status)) {
                 url = new URL(res.headers.get('location'),url);
                 await res.body?.cancel();
