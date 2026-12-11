@@ -986,13 +986,7 @@ jobs:
             Click ('*'+$labels.add)
             Fill $labels.title 'Synthetic locker'
             Secret-Input $labels.password $sample
-            if ($newNavigation) {
-              Click $labels.projects
-              Click 'Продолжить редактирование'
-              $original=(Find-Item $labels.title 'Edit').GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).Current.Value
-              if($original -ne 'Synthetic locker'){ throw 'Canceling navigation lost the vault edit' }
-              if(Count-Event sealed){ throw 'Canceling navigation saved the vault edit' }
-            }
+            if ($newNavigation) { Check-VaultCancel }
             Click $labels.save
             Require-Event sealed
             Write-Host 'Encrypted record reached the isolated service'

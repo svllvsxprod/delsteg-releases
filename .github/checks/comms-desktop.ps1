@@ -16,6 +16,16 @@ function Open-MailRow([string]$subject) {
   throw "Could not open synthetic message '$subject' by its accessible row"
 }
 
+# Windows PowerShell 5 reads this checked-out UTF-8 BOM file correctly.
+function Check-VaultCancel {
+  Click $labels.projects
+  Click 'Продолжить редактирование'
+  $original=(Find-Item $labels.title 'Edit').GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).Current.Value
+  if($original -ne 'Synthetic locker'){ throw 'Canceling navigation lost the vault edit' }
+  if(Count-Event sealed){ throw 'Canceling navigation saved the vault edit' }
+  Write-Host 'Canceled navigation returned to the original unsaved vault record.'
+}
+
 $newNavigation = [version]($env:SESSION_TAG.Substring(1)) -ge [version]'0.1.19'
 if ($newNavigation) {
   $null=New-Item -ItemType File comms-empty-mail
@@ -141,7 +151,9 @@ if ($newNavigation) {
     $smallHeight=Inbox-ListHeight
     [void][FocusProbe]::MoveWindow($proc.MainWindowHandle,0,0,1180,880,$true)
     Start-Sleep -Milliseconds 350
-    if((Inbox-ListHeight) -le $smallHeight+12){ throw 'Inbox list did not follow the larger window' }
+    $largeHeight=Inbox-ListHeight
+    if($largeHeight -le $smallHeight+12){ throw 'Inbox list did not follow the larger window' }
+    Write-Host "Inbox list height followed window resize: $smallHeight -> $largeHeight"
   }finally{ [void][FocusProbe]::MoveWindow($proc.MainWindowHandle,[int]$rect.X,[int]$rect.Y,[int]$rect.Width,[int]$rect.Height,$true) }
 }
 Click 'Почта'
@@ -247,6 +259,7 @@ if($newNavigation){
   if(!(Find-Item 'Просмотр').Current.HasKeyboardFocus){ throw 'Escape did not return keyboard focus to the gallery opener' }
   $caption=Find-Item '*1 / 1*Sample gallery.png' 'Text' 1
   if($caption -and !$caption.Current.IsOffscreen){ throw 'Escape did not close the gallery' }
+  Write-Host 'Escape closed the image gallery and returned focus to its opener.'
 }
 Fill 'Написать комментарий' 'Unsent sample comment'
 Click 'Развернуть редактор'
