@@ -174,7 +174,7 @@ jobs:
               [FieldOffset(176)] public uint height;
             }
             [DllImport("user32.dll")] static extern bool EnumDisplaySettingsW(string device, int index, ref Mode mode);
-            [DllImport("dwmapi.dll")] public static extern int DwmGetWindowAttribute(IntPtr hwnd,int attribute,out int value,int size);
+            [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
             [DllImport("user32.dll")] static extern int ChangeDisplaySettingsW(ref Mode mode,uint flags);
             public static string TryLargerDesktop() {
               Mode current=new Mode{size=220};
@@ -582,7 +582,7 @@ jobs:
           using System;
           using System.Runtime.InteropServices;
           public static class FocusProbe {
-            [DllImport("dwmapi.dll")] public static extern int DwmGetWindowAttribute(IntPtr hwnd,int attribute,out int value,int size);
+            [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
             [DllImport("user32.dll")] static extern int ChangeDisplaySettingsW(byte[] mode,uint flags);
             public static int WideDesktop() {
               // DEVMODEW with DM_PELSWIDTH and DM_PELSHEIGHT, temporary on this hosted runner.
@@ -721,17 +721,7 @@ jobs:
             foreach ($palette in 'light','graphite','dark') {
               Click $labels.$palette
               if ((Get-Content -Raw (Join-Path $profileDir 'theme')) -cne $palette) { throw 'Palette did not change' }
-              if ([version]($env:SESSION_TAG.Substring(1)) -ge [version]'0.1.10' -and [Environment]::OSVersion.Version.Build -ge 22000) {
-                $expectedCaption=@{light=0xf3f5f6;graphite=0x3d3734;dark=0x141110}
-                $expectedInk=@{light=0x1e1f21;graphite=0xfaf8f7;dark=0xfaf6f5}
-                foreach ($attribute in 35,36) {
-                  $actual=0
-                  $hr=[FocusProbe]::DwmGetWindowAttribute($handle,$attribute,[ref]$actual,4)
-                  $expected=if ($attribute -eq 35) {$expectedCaption[$palette]} else {$expectedInk[$palette]}
-                  Write-Host "Caption $palette attribute $attribute returned $hr value $actual"
-                  if ($hr -ne 0 -or $actual -ne $expected) { throw 'Native title bar did not follow palette' }
-                }
-              }
+              $null=(New-Object -ComObject WScript.Shell).AppActivate($proc.Id)
               foreach ($width in 740,1180) {
                 if (![FocusProbe]::MoveWindow($handle,0,0,$width,760,$true)) { throw 'Resize failed' }
                 Start-Sleep -Milliseconds 550
@@ -745,6 +735,17 @@ jobs:
                     try { $ok=[FocusProbe]::PrintWindow($handle,$dc,2) } finally { $g.ReleaseHdc($dc) }
                   } finally { $g.Dispose() }
                   if (!$ok) { throw 'Window capture failed' }
+                  # PrintWindow can synthesize a legacy white non-client area. Read
+                  # the composited caption only while our synthetic window is frontmost.
+                  if ([version]($env:SESSION_TAG.Substring(1)) -ge [version]'0.1.10' -and [Environment]::OSVersion.Version.Build -ge 22000) {
+                    if ([FocusProbe]::GetForegroundWindow() -ne $handle) { throw 'Test window lost focus' }
+                    $g=[Drawing.Graphics]::FromImage($bmp)
+                    try { $g.CopyFromScreen([int]$rect.Left,[int]$rect.Top,0,0,[Drawing.Size]::new($bmp.Width,32)) } finally { $g.Dispose() }
+                    $actual=$bmp.GetPixel([int]($bmp.Width/2),20).ToArgb() -band 0xffffff
+                    $expected=@{light=0xf6f5f3;graphite=0x34373d;dark=0x101114}
+                    Write-Host ("Visible caption {0}: #{1:x6}" -f $palette,$actual)
+                    if ($actual -ne $expected[$palette]) { throw 'Visible title bar did not follow palette' }
+                  }
                   $colors=@{}
                   for ($y=48;$y -lt $bmp.Height-16;$y+=7) {
                     for ($x=16;$x -lt $bmp.Width-16;$x+=7) { $colors[$bmp.GetPixel($x,$y).ToArgb()]=1 }
