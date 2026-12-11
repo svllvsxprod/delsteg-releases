@@ -35,8 +35,8 @@ module.exports = function createFixture(mark) {
       }
       case 'GET /api/mail/accounts/studio/messages': {
         const folder=url.searchParams.get('folder');
-        if(folder==='sent'&&sent)return reply({messages:[{...owner,subject:'Receipt from fixture'}]});
-        if(folder==='drafts'&&draft)return reply({messages:[{...owner,subject:'Draft from fixture'}]});
+        if(folder==='sent'&&sent)return reply({messages:[{...owner,unread:false,subject:'Receipt from fixture'}]});
+        if(folder==='drafts'&&draft)return reply({messages:[{...owner,unread:false,subject:'Draft from fixture'}]});
         return reply({messages:folder==='inbox'?[owner]:[]});
       }
       case 'POST /api/mail/accounts/studio/send': {

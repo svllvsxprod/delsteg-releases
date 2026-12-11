@@ -3,10 +3,12 @@
 function Open-MailRow([string]$subject) {
   $buttons=[Windows.Automation.PropertyCondition]::new(
     [Windows.Automation.AutomationElement]::ControlTypeProperty,[Windows.Automation.ControlType]::Button)
-  $text=[Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::NameProperty,$subject)
+  $text=[Windows.Automation.PropertyCondition]::new(
+    [Windows.Automation.AutomationElement]::ControlTypeProperty,[Windows.Automation.ControlType]::Text)
   foreach ($button in $window.FindAll([Windows.Automation.TreeScope]::Descendants,$buttons)) {
     if ($button.Current.IsEnabled -and ($button.Current.Name -like "*$subject*" -or
-        $button.FindFirst([Windows.Automation.TreeScope]::Descendants,$text))) {
+        @($button.FindAll([Windows.Automation.TreeScope]::Descendants,$text) |
+          Where-Object { $_.Current.Name -like "*$subject*" }).Count -gt 0)) {
       $button.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke()
       return
     }
