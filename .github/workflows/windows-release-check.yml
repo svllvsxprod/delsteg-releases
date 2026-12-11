@@ -636,7 +636,7 @@ jobs:
             status:'doing',priority:'normal',dueDate:'',assignees:['Sample'],tags:['Art'],revision:1,commentCount:1,
             checklist:[{id:'step',text:'Choose blue',done:true}],dependsOn:[],relatedIds:[],watchers:[],attachments:[],createdAt:new Date().toISOString()};
           const other={...task,id:'other-51',projectId:'other',number:51,title:'Separate project',commentCount:0};
-          const workspace={projects:[project,{...project,id:'other',title:'Other'}],tasks:[task,other],tags:['Art']};
+          const workspace={projects:[{...project,preview:{version:'a'.repeat(64)}},{...project,id:'other',title:'Other'}],tasks:[task,other],tags:['Art']};
           const notice={id:3,taskId:task.id,projectId:project.id,projectTitle:project.title,title:task.title,number:42,commentId:8,
             text:'Inspect the palette',activityText:'Cerulean sample',mention:true,author:'Peer',createdAt:task.createdAt};
           const overview={role:'employee',summary:'Two synthetic assignments',today:task.createdAt.slice(0,10),timeZone:'UTC',
@@ -726,7 +726,7 @@ jobs:
           '@ | Set-Content -Encoding ASCII fixture.cjs
           function Save-Views([string]$screen) {
             if ($env:SCREENS -ne 'true') { return }
-            if ($screen -notin 'home','projects','board','task','inbox','mail-all','mail-image','chat') { throw 'Unexpected view' }
+            if ($screen -notin 'home','projects','board','task','inbox','mail-all','mail-image','chat','mail-empty','project-cover') { throw 'Unexpected view' }
             $dir=Join-Path $env:RUNNER_TEMP 'sample-views'
             $null=New-Item -ItemType Directory -Force $dir
             $handle=$proc.MainWindowHandle

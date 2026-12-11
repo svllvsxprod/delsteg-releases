@@ -14,13 +14,14 @@ module.exports = function createFixture(mark) {
   const uuid = value => typeof value==='string' && /^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(value);
   return async function serve(req,send) {
     const url=new URL(req.url,'https://localhost');
-    if(!/^\/api\/(mail|chat)(\/|$)/.test(url.pathname))return false;
+    if(!/^\/api\/(mail|chat)(\/|$)/.test(url.pathname)&&url.pathname!=='/api/projects/orbit/preview')return false;
     const reply=(value,status=200)=>{send(value,status);return true;};
     const body=async()=>{let text='';for await(const part of req)text+=part;return JSON.parse(text);};
     const key=req.method+' '+url.pathname;
     const image=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAALQAAABYCAIAAADTKUqcAAABz0lEQVR4nO3dwUkDQRTH4U1IAZYgePakZViEDdmD9YglePDsyRK8iAjJP0LYmX0zft9RREbeb1/WhJjdzd3DAqfsT34VxME54iASB5E4iMRBJA4icRCJg0gcROIgEgeROIgOSw2vz9fnv+H+8b3XWfi22/Yl+z+bOKaSyeO4oIljKpktjlWy+E0ik9yQrl5Go59J7zjaTVEfAz+sdBueh5jBNkfPy9oKGSmO/tPSxxhxbDUnfazF0+d0j2Pby9fyqBtHhdlUOMPo9hNPpc5JBuWeg15xVLtYq51nLDYHkTjoEkfNHV7zVEOwOYjEQfs4Km/vymerzOYgEgeROIjEQXR4u/1Y1vC5lL7pW+vX/FdsDiJxEImDSBxE4qB9HFdPL0tVlc9Wmc1BJA56vZG64Ouf3l19MZuDSBz0iqPaDq92nrHYHHSMo87FWuckg9rPOpUKZxjdfsrZKGMV7jnYIo6tLl9rY4zN0X9OyhjpYaXntJQx6v8+b/qyiyzGviFtNz9lzPDXSospKqMdn7dC5JOaqBrHD5/xVlCVOCjI0+dE4iASB5E4iMRBJA4icRCJg0gcROIgEgeROIjEQSQOInEQiYNIHETiIBIHkThYki9T3mmUHTCnVgAAAABJRU5ErkJggg==','base64');
     switch(key) {
-      case 'GET /api/mail/accounts':return reply({accounts:boxes,available:[]});
+      case 'GET /api/projects/orbit/preview':return reply(image);
+      case 'GET /api/mail/accounts':return reply({accounts:require('node:fs').existsSync('comms-empty-mail')?[]:boxes,available:[]});
       case 'GET /api/mail/inbox':
         if(url.searchParams.has('before')){
           if(url.searchParams.get('before')!=='older/+?')return reply({},400);

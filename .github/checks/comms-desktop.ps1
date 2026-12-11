@@ -16,6 +16,32 @@ function Open-MailRow([string]$subject) {
   throw "Could not open synthetic message '$subject' by its accessible row"
 }
 
+$newNavigation = [version]($env:SESSION_TAG.Substring(1)) -ge [version]'0.1.19'
+if ($newNavigation) {
+  $null=New-Item -ItemType File comms-empty-mail
+  try {
+    Click 'Почта'
+    $hint=Find-Item 'Подключите ящик, чтобы читать*' 'Text'
+    $action=Find-Item 'Подключить ящик'
+    $gap=$action.Current.BoundingRectangle.Top - $hint.Current.BoundingRectangle.Bottom
+    if($gap -lt -1 -or $gap -gt 30) { throw "Detached empty mail action: $gap pixels" }
+    Save-Views 'mail-empty'
+    Click 'Подключить ящик'
+    Click 'Через IMAP и SMTP'
+    $null=Find-Item 'Название ящика' 'Edit'
+    Click 'Отмена'
+    $null=Find-Item 'Через IMAP и SMTP'
+  } finally { Remove-Item comms-empty-mail -ErrorAction SilentlyContinue }
+  Click 'Проекты'
+  Fill 'Поиск по проектам' 'Orbit'
+  Click 'Увеличить обложку · Orbit'
+  $null=Find-Item 'По размеру окна'
+  Save-Views 'project-cover'
+  Click '*К проектам'
+  $query=Find-Item 'Поиск по проектам' 'Edit'
+  if ($query.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).Current.Value -ne 'Orbit') { throw 'Cover reader discarded project search' }
+  Fill 'Поиск по проектам' ''
+}
 Click 'Почта'
 Click 'Все входящие'
 Require-Event 'comms-combined'
@@ -36,10 +62,20 @@ Save-Views 'mail-image'
 if (Find-Item 'Ответить' 'Button' 1) { throw 'Read-only account offers a reply' }
 Click '*Все входящие'
 Require-Event 'comms-combined' 2
+if($newNavigation) {
+  $null=Find-Item '*Team review*' 'Text'
+  Require-Event 'comms-older' 2
+}
 Open-MailRow 'Personal review'
 Require-Event 'comms-read-studio'
 $null=Find-Item 'Body for Studio desk' 'Text'
 Click 'Ответить'
+if($newNavigation) {
+  Click 'Отмена'
+  $null=Find-Item 'Body for Studio desk' 'Text'
+  $null=Find-Item '*Все входящие' 'Button'
+  Click 'Ответить'
+}
 Fill 'Текст письма' 'Sample reply from QA'
 Click 'Отправить'
 Require-Event 'comms-sent'
