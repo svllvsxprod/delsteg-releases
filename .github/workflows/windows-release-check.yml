@@ -174,7 +174,6 @@ jobs:
               [FieldOffset(176)] public uint height;
             }
             [DllImport("user32.dll")] static extern bool EnumDisplaySettingsW(string device, int index, ref Mode mode);
-            [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
             [DllImport("user32.dll")] static extern int ChangeDisplaySettingsW(ref Mode mode,uint flags);
             public static string TryLargerDesktop() {
               Mode current=new Mode{size=220};
