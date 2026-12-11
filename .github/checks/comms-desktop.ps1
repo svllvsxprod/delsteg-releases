@@ -149,8 +149,24 @@ if ($newNavigation) {
       $element=$window.FindFirst([Windows.Automation.TreeScope]::Descendants,$id)
       return $element.GetCurrentPattern([Windows.Automation.ScrollPattern]::Pattern)
     }
-    $board=Page-Scroll
-    $board.SetScrollPercent(-1,60)
+    # Navigation briefly disables the shell while fetching the newly-seeded
+    # board. The root ScrollViewer is shared with the preceding empty Notes page.
+    $null=Find-Item 'Задача *Sample item *'
+    $didScroll=$false
+    for($attempt=0;$attempt -lt 60 -and !$didScroll;$attempt++){
+      $viewport=$window.FindFirst([Windows.Automation.TreeScope]::Descendants,$id)
+      if($viewport -and $viewport.Current.IsEnabled){
+        $board=$viewport.GetCurrentPattern([Windows.Automation.ScrollPattern]::Pattern)
+        if($board.Current.VerticallyScrollable){
+          try{
+            $board.SetScrollPercent(-1,60)
+            $didScroll=$true
+          }catch [Windows.Automation.ElementNotEnabledException]{}
+        }
+      }
+      if(!$didScroll){Start-Sleep -Milliseconds 200}
+    }
+    if(!$didScroll){throw 'Populated tracker did not provide an enabled vertical scrollbar'}
     Start-Sleep -Milliseconds 450
     $atRest=$board.Current.VerticalScrollPercent
     $pageView=$window.FindFirst([Windows.Automation.TreeScope]::Descendants,$id).Current.BoundingRectangle
