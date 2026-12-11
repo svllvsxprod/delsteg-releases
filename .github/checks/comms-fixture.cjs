@@ -15,7 +15,7 @@ module.exports = function createFixture(mark) {
   const uuid = value => typeof value==='string' && /^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(value);
   return async function serve(req,send) {
     const url=new URL(req.url,'https://localhost');
-    if(!/^\/api\/(mail|chat)(\/|$)/.test(url.pathname)&&!['/api/projects/orbit/preview','/api/workspace','/api/notes/qa-note'].includes(url.pathname))return false;
+    if(!/^\/api\/(mail|chat)(\/|$)/.test(url.pathname)&&!['/api/projects/orbit/preview','/api/workspace','/api/notes/qa-note','/api/tasks/orbit-42/attachments/gallery'].includes(url.pathname))return false;
     const reply=(value,status=200)=>{send(value,status);return true;};
     const body=async()=>{let text='';for await(const part of req)text+=part;return JSON.parse(text);};
     const key=req.method+' '+url.pathname;
@@ -27,6 +27,7 @@ module.exports = function createFixture(mark) {
         if(value.revision!==note.revision||value.title!==note.title)return reply({},409);
         note.body=value.body;note.revision++;mark('note-edited');return reply({ok:true});
       }
+      case 'GET /api/tasks/orbit-42/attachments/gallery':mark('gallery-file');return reply(image);
       case 'GET /api/projects/orbit/preview':return reply(image);
       case 'GET /api/mail/accounts':return reply({accounts:require('node:fs').existsSync('comms-empty-mail')?[]:boxes,available:[]});
       case 'GET /api/mail/inbox':

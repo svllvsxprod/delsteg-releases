@@ -37,6 +37,26 @@ if ($newNavigation) {
   Click 'Увеличить обложку · Orbit'
   $null=Find-Item 'По размеру окна'
   Save-Views 'project-cover'
+  Click 'Увеличить'
+  Click 'Увеличить'
+  function Cover-Scroll {
+    $condition=[Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::IsScrollPatternAvailableProperty,$true)
+    foreach($element in $window.FindAll([Windows.Automation.TreeScope]::Descendants,$condition)){
+      $pattern=$element.GetCurrentPattern([Windows.Automation.ScrollPattern]::Pattern)
+      if(!$element.Current.IsOffscreen -and $pattern.Current.HorizontallyScrollable){ return $pattern }
+    }
+    throw 'Zoomed image has no horizontal scroll area'
+  }
+  $zoom=Cover-Scroll
+  $zoom.SetScrollPercent(50,-1)
+  Start-Sleep -Milliseconds 250
+  $oldPercent=$zoom.Current.HorizontalScrollPercent
+  $before=Count-Event 'workspace'
+  Click 'Обновить данные'
+  Require-Event workspace ($before+1)
+  $null=Find-Item 'По размеру окна'
+  $zoom=Cover-Scroll
+  if($oldPercent -lt 1 -or [Math]::Abs($zoom.Current.HorizontalScrollPercent-$oldPercent) -gt 2){ throw 'Reload lost the zoomed image viewport' }
   Click '*К проектам'
   $query=Find-Item 'Поиск по проектам' 'Edit'
   if ($query.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).Current.Value -ne 'Orbit') { throw 'Cover reader discarded project search' }
@@ -50,6 +70,53 @@ if ($newNavigation) {
   $query=Find-Item 'Найти' 'Edit'
   if ($query.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).Current.Value -ne 'Window sample') { throw 'Editing a note cleared the search' }
   $null=Find-Item 'Edited sample body' 'Text'
+  $null=New-Item -ItemType File comms-long-board
+  try {
+    Click 'Трекер'
+    $id=[Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::AutomationIdProperty,'Scroll')
+    function Page-Scroll {
+      $element=$window.FindFirst([Windows.Automation.TreeScope]::Descendants,$id)
+      return $element.GetCurrentPattern([Windows.Automation.ScrollPattern]::Pattern)
+    }
+    $board=Page-Scroll
+    $board.SetScrollPercent(-1,60)
+    Start-Sleep -Milliseconds 250
+    $boardPercent=$board.Current.VerticalScrollPercent
+    Click 'Задача 42. Paint the moon'
+    $null=Find-Item $labels.copy
+    Click '*К задачам'
+    $null=Find-Item 'Задача 42. Paint the moon'
+    $board=Page-Scroll
+    if($boardPercent -lt 5 -or [Math]::Abs($board.Current.VerticalScrollPercent-$boardPercent) -gt 2){ throw 'Task return lost the board position' }
+  } finally { Remove-Item comms-long-board -ErrorAction SilentlyContinue }
+
+  Click ($labels.inbox+'*')
+  Click 'Все'
+  function Inbox-ListHeight {
+    $textType=[Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::ControlTypeProperty,[Windows.Automation.ControlType]::Text)
+    $walker=[Windows.Automation.TreeWalker]::RawViewWalker
+    foreach($text in $window.FindAll([Windows.Automation.TreeScope]::Descendants,$textType)){
+      if($text.Current.Name -notlike '*Paint the moon'){continue}
+      $parent=$walker.GetParent($text)
+      while($parent -and $parent.Current.ControlType -ne [Windows.Automation.ControlType]::Window){
+        if($parent.Current.ClassName -eq 'ScrollViewer'){
+          if($parent.Current.AutomationId -ne 'Scroll'){ return $parent.Current.BoundingRectangle.Height }
+          break
+        }
+        $parent=$walker.GetParent($parent)
+      }
+    }
+    throw 'Inbox list viewport missing'
+  }
+  $rect=$window.Current.BoundingRectangle
+  try{
+    [void][FocusProbe]::MoveWindow($proc.MainWindowHandle,0,0,1180,625,$true)
+    Start-Sleep -Milliseconds 350
+    $smallHeight=Inbox-ListHeight
+    [void][FocusProbe]::MoveWindow($proc.MainWindowHandle,0,0,1180,880,$true)
+    Start-Sleep -Milliseconds 350
+    if((Inbox-ListHeight) -le $smallHeight+12){ throw 'Inbox list did not follow the larger window' }
+  }finally{ [void][FocusProbe]::MoveWindow($proc.MainWindowHandle,[int]$rect.X,[int]$rect.Y,[int]$rect.Width,[int]$rect.Height,$true) }
 }
 Click 'Почта'
 Click 'Все входящие'
@@ -142,6 +209,18 @@ if($newNavigation){
   Fill 'Сообщение' ''
   Click '*Paint the moon'
   $null=Find-Item $labels.copy
+  $before=Count-Event 'gallery-file'
+  Click 'Просмотр'
+  Require-Event 'gallery-file' ($before+1)
+  $null=Find-Item '*1 / 1*Sample gallery.png' 'Text'
+  $close=Find-Item 'Закрыть'
+  $null=(New-Object -ComObject WScript.Shell).AppActivate($proc.Id)
+  $close.SetFocus()
+  [Windows.Forms.SendKeys]::SendWait('{ESC}')
+  Start-Sleep -Milliseconds 400
+  if(!(Find-Item 'Просмотр').Current.HasKeyboardFocus){ throw 'Escape did not return keyboard focus to the gallery opener' }
+  $caption=Find-Item '*1 / 1*Sample gallery.png' 'Text' 1
+  if($caption -and !$caption.Current.IsOffscreen){ throw 'Escape did not close the gallery' }
 }
 Fill 'Написать комментарий' 'Unsent sample comment'
 Click 'Развернуть редактор'

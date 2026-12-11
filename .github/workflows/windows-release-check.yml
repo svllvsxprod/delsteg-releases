@@ -635,6 +635,9 @@ jobs:
           const task={id:'orbit-42',projectId:project.id,number:42,title:'Paint the moon',description:'Select two colours.',
             status:'doing',priority:'normal',dueDate:'',assignees:['Sample'],tags:['Art'],revision:1,commentCount:1,
             checklist:[{id:'step',text:'Choose blue',done:true}],dependsOn:[],relatedIds:[],watchers:[],attachments:[],createdAt:new Date().toISOString()};
+          const [major,minor,patch]=process.env.SESSION_TAG.slice(1).split('.').map(Number);
+          if (major>0 || minor>1 || (minor===1 && patch>=19))
+            task.attachments=[{id:'gallery',name:'Sample gallery.png',mime:'image/png',size:1024}];
           const other={...task,id:'other-51',projectId:'other',number:51,title:'Separate project',commentCount:0};
           const workspace={projects:[{...project,preview:{version:'a'.repeat(64)}},{...project,id:'other',title:'Other'}],tasks:[task,other],tags:['Art']};
           const notice={id:3,taskId:task.id,projectId:project.id,projectTitle:project.title,title:task.title,number:42,commentId:8,
@@ -705,7 +708,12 @@ jobs:
                   return send({},400);
                 }
                 case '/api/logout':token='';mark('revoked');return send({});
-                case '/api/tracker/workspace':mark('workspace');return send(workspace);
+                case '/api/tracker/workspace':{
+                  mark('workspace');
+                  if (!fs.existsSync('comms-long-board'))return send(workspace);
+                  const extra=Array.from({length:36},(_,i)=>({...task,id:'sample-'+i,number:100+i,title:'Sample item '+i,attachments:[]}));
+                  return send({...workspace,tasks:[...workspace.tasks,...extra]});
+                }
                 case '/api/tracker/overview':mark('home');return send(overview);
                 case '/api/tracker/overview/summary':return send({summary:null,generatedAt:null});
                 case '/api/client-rooms/support-count':return send({open:0,overdue:0});
@@ -971,6 +979,13 @@ jobs:
             Click ('*'+$labels.add)
             Fill $labels.title 'Synthetic locker'
             Secret-Input $labels.password $sample
+            if ($newNavigation) {
+              Click $labels.projects
+              Click 'Продолжить редактирование'
+              $original=(Find-Item $labels.title 'Edit').GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).Current.Value
+              if($original -ne 'Synthetic locker'){ throw 'Canceling navigation lost the vault edit' }
+              if(Count-Event sealed){ throw 'Canceling navigation saved the vault edit' }
+            }
             Click $labels.save
             Require-Event sealed
             Write-Host 'Encrypted record reached the isolated service'
