@@ -560,11 +560,12 @@ jobs:
         if: inputs.session
         timeout-minutes: 10
         env:
+          CHECK_ACTIONS: ${{ inputs.tag == 'v0.1.9' }}
           SCREENS: ${{ inputs.screens }}
           LABELS: >-
             {"light":"Светлая","graphite":"Графитовая","dark":"Тёмная","server":"Адрес сервера","continue":"Продолжить","login":"Логин","password":"Пароль",
             "code":"Код из приложения","enter":"Войти","remember":"Запомнить на этом компьютере",
-            "projects":"Проекты","tasks":"К задачам","task":"Задача","copy":"Копировать ссылку",
+            "actions":"Действия проекта · Orbit","placement":"Размещение","edit":"Изменить","projects":"Проекты","tasks":"К задачам","task":"Задача","copy":"Копировать ссылку",
             "vault":"Доступы","setup":"Первичная настройка хранилища","one":"Мастер-фраза от 14 символов",
             "two":"Повторите фразу","create":"Создать для команды","phrase":"Мастер-фраза","unlock":"Разблокировать",
             "lock":"Заблокировать","add":"Добавить доступ","title":"Название","save":"Сохранить в общем хранилище",
@@ -580,12 +581,25 @@ jobs:
           using System;
           using System.Runtime.InteropServices;
           public static class FocusProbe {
+            [DllImport("user32.dll")] static extern int ChangeDisplaySettingsW(byte[] mode,uint flags);
+            public static int WideDesktop() {
+              // DEVMODEW with DM_PELSWIDTH and DM_PELSHEIGHT, temporary on this hosted runner.
+              var mode=new byte[220];
+              mode[68]=220;
+              Buffer.BlockCopy(BitConverter.GetBytes(0x180000),0,mode,72,4);
+              foreach(var size in new[]{new[]{1600,1000},new[]{1440,900},new[]{1280,960},new[]{1280,800},new[]{1280,768}}) {
+                Buffer.BlockCopy(size,0,mode,172,8);
+                if(ChangeDisplaySettingsW(mode,2)==0 && ChangeDisplaySettingsW(mode,0)==0)return size[0];
+              }
+              return 0;
+            }
             [DllImport("user32.dll")] public static extern bool MoveWindow(IntPtr h,int x,int y,int w,int height,bool repaint);
             [DllImport("user32.dll")] public static extern bool PrintWindow(IntPtr h,IntPtr dc,uint flags);
             [DllImport("user32.dll")] public static extern bool ShowWindowAsync(IntPtr handle,int mode);
             [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr handle);
           }
           '@
+          if ($env:SCREENS -eq 'true') { Write-Host "Requested desktop width (0 if unavailable): $([FocusProbe]::WideDesktop())" }
           $labels=$env:LABELS | ConvertFrom-Json
           $work=Join-Path $env:RUNNER_TEMP ([guid]::NewGuid().ToString('N'))
           $profileDir=Join-Path $env:LOCALAPPDATA 'Delsteg'
@@ -878,6 +892,19 @@ jobs:
             Save-Views home
             Click $labels.projects
             Save-Views projects
+            if ($env:CHECK_ACTIONS -eq 'true') {
+              Click $labels.actions
+              $null=Find-Item $labels.edit
+              $button=Find-Item $labels.placement
+              $null=(New-Object -ComObject WScript.Shell).AppActivate($proc.Id)
+              $button.SetFocus()
+              if (!$button.Current.HasKeyboardFocus) { throw 'Project action did not receive keyboard focus' }
+              [Windows.Forms.SendKeys]::SendWait('{ESC}')
+              Start-Sleep -Milliseconds 350
+              if (!(Find-Item $labels.actions).Current.HasKeyboardFocus) { throw 'Escape did not restore focus' }
+              $hidden=Find-Item $labels.placement 'Button' 1
+              if ($hidden -and !$hidden.Current.IsOffscreen) { throw 'Actions still visible after Escape' }
+            }
             Click $labels.tasks
             $task=$labels.task+' 42. Paint the moon'
             $null=Find-Item $task
