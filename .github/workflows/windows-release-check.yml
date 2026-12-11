@@ -29,6 +29,12 @@ on:
         default: true
         type: boolean
 
+      screens:
+        description: With session, capture only the synthetic workspace before vault setup
+        required: false
+        default: false
+        type: boolean
+
       session:
         description: Test local HTTPS sign-in and navigation with synthetic data (single release only)
         required: false
@@ -552,10 +558,11 @@ jobs:
 
       - name: Check isolated sign-in, protected storage and navigation
         if: inputs.session
-        timeout-minutes: 8
+        timeout-minutes: 10
         env:
+          SCREENS: ${{ inputs.screens }}
           LABELS: >-
-            {"server":"Адрес сервера","continue":"Продолжить","login":"Логин","password":"Пароль",
+            {"light":"Светлая","graphite":"Графитовая","dark":"Тёмная","server":"Адрес сервера","continue":"Продолжить","login":"Логин","password":"Пароль",
             "code":"Код из приложения","enter":"Войти","remember":"Запомнить на этом компьютере",
             "projects":"Проекты","tasks":"К задачам","task":"Задача","copy":"Копировать ссылку",
             "vault":"Доступы","setup":"Первичная настройка хранилища","one":"Мастер-фраза от 14 символов",
@@ -573,6 +580,8 @@ jobs:
           using System;
           using System.Runtime.InteropServices;
           public static class FocusProbe {
+            [DllImport("user32.dll")] public static extern bool MoveWindow(IntPtr h,int x,int y,int w,int height,bool repaint);
+            [DllImport("user32.dll")] public static extern bool PrintWindow(IntPtr h,IntPtr dc,uint flags);
             [DllImport("user32.dll")] public static extern bool ShowWindowAsync(IntPtr handle,int mode);
             [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr handle);
           }
@@ -687,6 +696,39 @@ jobs:
             alternate.listen(0,'127.0.0.1',()=>fs.writeFileSync('ready',origin+'\nhttps://localhost:'+alternate.address().port));
           });
           '@ | Set-Content -Encoding ASCII fixture.cjs
+          function Save-Views([string]$screen) {
+            if ($env:SCREENS -ne 'true') { return }
+            if ($screen -notin 'home','projects','board','task','inbox') { throw 'Unexpected view' }
+            $dir=Join-Path $env:RUNNER_TEMP 'sample-views'
+            $null=New-Item -ItemType Directory -Force $dir
+            $handle=$proc.MainWindowHandle
+            foreach ($palette in 'light','graphite','dark') {
+              Click $labels.$palette
+              if ((Get-Content -Raw (Join-Path $profileDir 'theme')) -cne $palette) { throw 'Palette did not change' }
+              foreach ($width in 740,1180) {
+                if (![FocusProbe]::MoveWindow($handle,0,0,$width,760,$true)) { throw 'Resize failed' }
+                Start-Sleep -Milliseconds 550
+                $rect=$script:window.Current.BoundingRectangle
+                if ($rect.Width -lt 400 -or $rect.Height -lt 400 -or $rect.Width -gt 2000 -or $rect.Height -gt 1500) { throw 'Unexpected window size' }
+                $bmp=[Drawing.Bitmap]::new([int]$rect.Width,[int]$rect.Height)
+                try {
+                  $g=[Drawing.Graphics]::FromImage($bmp)
+                  try {
+                    $dc=$g.GetHdc()
+                    try { $ok=[FocusProbe]::PrintWindow($handle,$dc,2) } finally { $g.ReleaseHdc($dc) }
+                  } finally { $g.Dispose() }
+                  if (!$ok) { throw 'Window capture failed' }
+                  $colors=@{}
+                  for ($y=48;$y -lt $bmp.Height-16;$y+=7) {
+                    for ($x=16;$x -lt $bmp.Width-16;$x+=7) { $colors[$bmp.GetPixel($x,$y).ToArgb()]=1 }
+                  }
+                  if ($colors.Count -lt 12) { throw 'Empty window capture' }
+                  $bmp.Save((Join-Path $dir "$screen-$palette-$width.png"),[Drawing.Imaging.ImageFormat]::Png)
+                  Write-Host "Captured $screen $palette $($bmp.Width)x$($bmp.Height)"
+                } finally { $bmp.Dispose() }
+              }
+            }
+          }
           function Count-Event($name) {
             if (!(Test-Path events)) { return 0 }
             return @(Get-Content events | Where-Object { $_ -eq $name }).Count
@@ -833,19 +875,24 @@ jobs:
             Require-Event home 2
             if ((Count-Event login) -ne 1) { throw 'Expected resume without a second login' }
             Write-Host 'Rejected invalid code, accepted synthetic credentials and resumed an authenticated session after restart'
+            Save-Views home
             Click $labels.projects
+            Save-Views projects
             Click $labels.tasks
             $task=$labels.task+' 42. Paint the moon'
             $null=Find-Item $task
             if (Find-Item ($labels.task+' 51.*') 'Button' 1) { throw 'Project filter included unrelated work' }
+            Save-Views board
             Click $task
             Require-Event task
+            Save-Views task
             Click $labels.copy
             if ([Windows.Forms.Clipboard]::GetText() -cne ($origins[0]+'/#tracker?task=orbit-42')) { throw 'Incorrect copied task URL' }
             [Windows.Forms.Clipboard]::Clear()
             Write-Host 'Project to filtered board to task, and copied task URL passed'
             Click ($labels.inbox+'*')
             Require-Event inbox
+            Save-Views inbox
             Click $labels.home
             Click ($labels.notice+'*')
             Require-Event notice
@@ -992,3 +1039,12 @@ jobs:
             Set-Location $env:RUNNER_TEMP
             Remove-Item $work -Recurse
           }
+
+      - name: Retain synthetic workspace views for one day
+        if: success() && inputs.session && inputs.screens
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: sample-views
+          path: ${{ runner.temp }}/sample-views/*.png
+          if-no-files-found: error
+          retention-days: 1
