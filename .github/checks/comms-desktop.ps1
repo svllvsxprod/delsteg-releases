@@ -80,14 +80,40 @@ if ($newNavigation) {
     }
     $board=Page-Scroll
     $board.SetScrollPercent(-1,60)
-    Start-Sleep -Milliseconds 250
+    Start-Sleep -Milliseconds 450
+    $atRest=$board.Current.VerticalScrollPercent
+    $pageView=$window.FindFirst([Windows.Automation.TreeScope]::Descendants,$id).Current.BoundingRectangle
+    $buttons=[Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::ControlTypeProperty,[Windows.Automation.ControlType]::Button)
+    $visible=$null
+    foreach($candidate in $window.FindAll([Windows.Automation.TreeScope]::Descendants,$buttons)){
+      if($candidate.Current.IsOffscreen -or $candidate.Current.Name -notlike 'Задача *Sample item *'){ continue }
+      $rect=$candidate.Current.BoundingRectangle
+      if($rect.Top -gt $pageView.Top+5 -and $rect.Bottom -lt $pageView.Bottom-5 -and $rect.Width -gt 20){
+        $visible=$candidate
+        break
+      }
+    }
+    if(!$visible){ throw "No complete synthetic card at measured board position $atRest" }
+    $name=$visible.Current.Name
+    $null=(New-Object -ComObject WScript.Shell).AppActivate($proc.Id)
+    $visible.SetFocus()
+    Start-Sleep -Milliseconds 200
     $boardPercent=$board.Current.VerticalScrollPercent
-    Click 'Задача 42. Paint the moon'
+    Write-Host "Board before entering visible $name at $atRest%, after focus $boardPercent%, viewport $($board.Current.VerticalViewSize)%"
+    if($boardPercent -lt 5 -or [Math]::Abs($boardPercent-$atRest) -gt 2){ throw 'Selecting a visible card moved the board unexpectedly' }
+    $visible.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke()
+    Require-Event sample-task
     $null=Find-Item $labels.copy
     Click '*К задачам'
-    $null=Find-Item 'Задача 42. Paint the moon'
-    $board=Page-Scroll
-    if($boardPercent -lt 5 -or [Math]::Abs($board.Current.VerticalScrollPercent-$boardPercent) -gt 2){ throw 'Task return lost the board position' }
+    $null=Find-Item $name
+    $samples=@()
+    for($i=0;$i -lt 6;$i++){
+      $board=Page-Scroll
+      $samples+=$board.Current.VerticalScrollPercent
+      Start-Sleep -Milliseconds 150
+    }
+    Write-Host "Board after returning from $name at $($samples -join ', ')%, viewport $($board.Current.VerticalViewSize)%"
+    if([Math]::Abs($samples[-1]-$boardPercent) -gt 2){ $boardFailure="Task return lost the board position ($boardPercent -> $($samples[-1]))" }
   } finally { Remove-Item comms-long-board -ErrorAction SilentlyContinue }
 
   Click ($labels.inbox+'*')
@@ -230,3 +256,5 @@ if ((Find-Item 'Написать комментарий' 'Edit').GetCurrentPatte
 Fill 'Написать комментарий' ''
 if (Count-Event 'unexpected-comms-call') { throw 'Unexpected communications request' }
 Write-Host 'Personal chat read, send, redisplay and linked task navigation passed'
+
+if($boardFailure){throw $boardFailure}

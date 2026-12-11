@@ -689,6 +689,13 @@ jobs:
               }
               if(!authenticated)return send({},401);
               if(await comms(req,send))return;
+              const sample=/^\/api\/tasks\/sample-(\d+)\/activity$/.exec(path);
+              if (sample && fs.existsSync('comms-long-board')){
+                const i=Number(sample[1]);
+                if(i>=36)return send({},404);
+                mark('sample-task');
+                return send({task:{...task,id:'sample-'+i,number:100+i,title:'Sample item '+i,attachments:[]},activity:[]});
+              }
               switch(path){
                 case '/api/vault/config':return send({config});
                 case '/api/vault':return send({config,records});
