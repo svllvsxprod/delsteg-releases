@@ -41,6 +41,15 @@ if ($newNavigation) {
   $query=Find-Item 'Поиск по проектам' 'Edit'
   if ($query.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).Current.Value -ne 'Orbit') { throw 'Cover reader discarded project search' }
   Fill 'Поиск по проектам' ''
+  Click 'Заметки'
+  Fill 'Найти' 'Window sample'
+  Click 'Изменить'
+  Fill 'Текст' 'Edited sample body'
+  Click 'Сохранить'
+  Require-Event 'note-edited'
+  $query=Find-Item 'Найти' 'Edit'
+  if ($query.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).Current.Value -ne 'Window sample') { throw 'Editing a note cleared the search' }
+  $null=Find-Item 'Edited sample body' 'Text'
 }
 Click 'Почта'
 Click 'Все входящие'
@@ -120,10 +129,20 @@ try {
   Fill 'Сообщение' ''
 } finally { Remove-Item comms-offline -ErrorAction SilentlyContinue }
 Write-Host 'Network countdown, manual reconnection, unchanged local draft and no automatic send passed'
+if($newNavigation){ Fill 'Сообщение' 'Keep this draft while reading a task' }
 $taskEvents=Count-Event 'task'
 Click '*Paint the moon'
 Require-Event 'task' ($taskEvents+1)
 $null=Find-Item $labels.copy
+if($newNavigation){
+  Click '*К переписке'
+  $editor=Find-Item 'Сообщение' 'Edit'
+  if ($editor.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).Current.Value -ne 'Keep this draft while reading a task') { throw 'Following a task link lost the chat draft' }
+  if ((Count-Event 'comms-chat-sent') -ne $sentBefore) { throw 'Opening a linked task sent the chat draft' }
+  Fill 'Сообщение' ''
+  Click '*Paint the moon'
+  $null=Find-Item $labels.copy
+}
 Fill 'Написать комментарий' 'Unsent sample comment'
 Click 'Развернуть редактор'
 foreach($name in 'Файлы','Фото','Вставить'){ $null=Find-Item $name }
