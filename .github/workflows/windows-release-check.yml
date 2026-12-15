@@ -800,6 +800,7 @@ jobs:
                 case '/api/team/ai':return send({configured:true,enabled:true,model:'Sample model',balance:742.58,
                   spentToday:8.4284,spentMonth:216.05429,chargedToday:8.4284,chargedMonth:216.05429,
                   reservedToday:0,reservedMonth:0,dailyLimit:30,monthlyLimit:900});
+                case '/api/client-rooms':return send({mailReady:true,rooms:[]});
                 case '/api/client-rooms/support-count':return send({open:0,overdue:0});
                 case '/api/tracker/inbox/count':return send({unreadCount:read?0:1});
                 case '/api/tracker/inbox':mark('inbox');return send({items:[{...notice,read}],unreadCount:read?0:1});
@@ -818,7 +819,7 @@ jobs:
           '@ | Set-Content -Encoding ASCII fixture.cjs
           function Save-Views([string]$screen) {
             if ($env:SCREENS -ne 'true') { return }
-            if ($screen -notin 'settings','budget','home','projects','board','task','inbox','mail-all','mail-image','long-mail','chat','chat-empty','notes','notes-empty','documents-empty','infrastructure','comment-editor','mail-empty','project-cover') { throw 'Unexpected view' }
+            if ($screen -notin 'finance','rooms','team','vault-gate','settings','budget','home','projects','board','task','inbox','mail-all','mail-image','long-mail','chat','chat-empty','notes','notes-empty','documents-empty','infrastructure','comment-editor','mail-empty','project-cover') { throw 'Unexpected view' }
             $dir=Join-Path $env:RUNNER_TEMP 'sample-views'
             $null=New-Item -ItemType Directory -Force $dir
             $handle=$proc.MainWindowHandle
@@ -826,7 +827,7 @@ jobs:
               Click $labels.$palette
               if ((Get-Content -Raw (Join-Path $profileDir 'theme')) -cne $palette) { throw 'Palette did not change' }
               $null=(New-Object -ComObject WScript.Shell).AppActivate($proc.Id)
-              $sizes=if ($screen -in 'settings','budget','home','board') {740,1920,1180} else {740,1180}
+              $sizes=740,1920,1180
               foreach ($width in $sizes) {
                 $height=if ($width -eq 1920) {1080} else {760}
                 if (![FocusProbe]::MoveWindow($handle,0,0,$width,$height,$true)) { throw 'Resize failed' }
@@ -1017,6 +1018,15 @@ jobs:
               Click 'Сводки ИИ'
               $null=Find-Item 'Баланс' 'Text'
               Save-Views budget
+              Click 'Кабинеты заказчиков'
+              $null=Find-Item '*Новый кабинет*'
+              Save-Views rooms
+              Click 'Финансы'
+              $null=Find-Item '*Добавить проект*'
+              Save-Views finance
+              Click 'Команда'
+              $null=Find-Item 'Активные задачи по участникам' 'Text'
+              Save-Views team
             }
             Click $labels.projects
             Save-Views projects
@@ -1060,6 +1070,10 @@ jobs:
               . (Join-Path $env:GITHUB_WORKSPACE '.github/checks/comms-desktop.ps1')
             }
             Click $labels.vault
+            if ($env:SCREENS -eq 'true' -and [version]($env:SESSION_TAG.Substring(1)) -ge [version]'0.1.29') {
+              $null=Find-Item $labels.setup
+              Save-Views 'vault-gate'
+            }
             Click $labels.setup
             Secret-Input $labels.one $master
             Secret-Input $labels.two $master
