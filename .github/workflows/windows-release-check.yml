@@ -709,6 +709,9 @@ jobs:
             text:'Inspect the palette',activityText:'Cerulean sample',mention:true,author:'Peer',createdAt:task.createdAt};
           const overview={role:'employee',summary:'Two synthetic assignments',today:task.createdAt.slice(0,10),timeZone:'UTC',
             counts:{active:2,unread:1,mentions:1},items:[],projects:[],reminders:[notice]};
+          const wideChecks=major>0 || minor>1 || (minor===1 && patch>=29);
+          if (wideChecks) overview.items=workspace.tasks.map((t,i)=>({...t,projectTitle:workspace.projects[i].title,
+            daysLeft:null,blockedCount:0,reasons:['No deadline'],signal:'No deadline',action:'Agree on a date'}));
           const tls={pfx:fs.readFileSync('local.pfx'),minVersion:'TLSv1.2'};
           function endpoint(alternate) {
             return https.createServer(tls,async(req,res)=>{
@@ -787,7 +790,16 @@ jobs:
                   return send({...workspace,tasks:[...workspace.tasks,...extra]});
                 }
                 case '/api/tracker/overview':mark('home');return send(overview);
-                case '/api/tracker/overview/summary':return send({summary:null,generatedAt:null});
+                case '/api/tracker/overview/summary':{
+                  if (!wideChecks) return send({summary:null,generatedAt:null});
+                  const steps=overview.items.map(t=>({id:t.id,number:t.number,project:t.projectTitle,title:t.title,signal:t.signal,action:t.action}));
+                  const insight='Two assignments have no deadline. Agree on the delivery dates before the next review.';
+                  return send({summary:insight,insight,steps,generatedAt:task.createdAt,mentions:1,
+                    groups:steps.map(t=>({project:t.project,breakdown:'In progress - 1',tasks:[t]}))});
+                }
+                case '/api/team/ai':return send({configured:true,enabled:true,model:'Sample model',balance:742.58,
+                  spentToday:8.4284,spentMonth:216.05429,chargedToday:8.4284,chargedMonth:216.05429,
+                  reservedToday:0,reservedMonth:0,dailyLimit:30,monthlyLimit:900});
                 case '/api/client-rooms/support-count':return send({open:0,overdue:0});
                 case '/api/tracker/inbox/count':return send({unreadCount:read?0:1});
                 case '/api/tracker/inbox':mark('inbox');return send({items:[{...notice,read}],unreadCount:read?0:1});
@@ -806,7 +818,7 @@ jobs:
           '@ | Set-Content -Encoding ASCII fixture.cjs
           function Save-Views([string]$screen) {
             if ($env:SCREENS -ne 'true') { return }
-            if ($screen -notin 'home','projects','board','task','inbox','mail-all','mail-image','long-mail','chat','chat-empty','notes','notes-empty','documents-empty','infrastructure','comment-editor','mail-empty','project-cover') { throw 'Unexpected view' }
+            if ($screen -notin 'settings','budget','home','projects','board','task','inbox','mail-all','mail-image','long-mail','chat','chat-empty','notes','notes-empty','documents-empty','infrastructure','comment-editor','mail-empty','project-cover') { throw 'Unexpected view' }
             $dir=Join-Path $env:RUNNER_TEMP 'sample-views'
             $null=New-Item -ItemType Directory -Force $dir
             $handle=$proc.MainWindowHandle
@@ -814,8 +826,10 @@ jobs:
               Click $labels.$palette
               if ((Get-Content -Raw (Join-Path $profileDir 'theme')) -cne $palette) { throw 'Palette did not change' }
               $null=(New-Object -ComObject WScript.Shell).AppActivate($proc.Id)
-              foreach ($width in 740,1180) {
-                if (![FocusProbe]::MoveWindow($handle,0,0,$width,760,$true)) { throw 'Resize failed' }
+              $sizes=if ($screen -in 'settings','budget','home','board') {740,1920,1180} else {740,1180}
+              foreach ($width in $sizes) {
+                $height=if ($width -eq 1920) {1080} else {760}
+                if (![FocusProbe]::MoveWindow($handle,0,0,$width,$height,$true)) { throw 'Resize failed' }
                 Start-Sleep -Milliseconds 550
                 $rect=$script:window.Current.BoundingRectangle
                 if ($rect.Width -lt 400 -or $rect.Height -lt 400 -or $rect.Width -gt 2000 -or $rect.Height -gt 1500) { throw 'Unexpected window size' }
@@ -829,7 +843,7 @@ jobs:
                   if (!$ok) { throw 'Window capture failed' }
                   # PrintWindow can synthesize a legacy white non-client area. Read
                   # the composited caption only while our synthetic window is frontmost.
-                  if ([version]($env:SESSION_TAG.Substring(1)) -ge [version]'0.1.10' -and [Environment]::OSVersion.Version.Build -ge 22000) {
+                  if ($width -ne 1920 -and [version]($env:SESSION_TAG.Substring(1)) -ge [version]'0.1.10' -and [Environment]::OSVersion.Version.Build -ge 22000) {
                     if ([FocusProbe]::GetForegroundWindow() -ne $handle) { throw 'Test window lost focus' }
                     $g=[Drawing.Graphics]::FromImage($bmp)
                     try { $g.CopyFromScreen([int]$rect.Left,[int]$rect.Top,0,0,[Drawing.Size]::new($bmp.Width,32)) } finally { $g.Dispose() }
@@ -996,6 +1010,14 @@ jobs:
             if ((Count-Event login) -ne 1) { throw 'Expected resume without a second login' }
             Write-Host 'Rejected invalid code, accepted synthetic credentials and resumed an authenticated session after restart'
             Save-Views home
+            if ($env:SCREENS -eq 'true' -and [version]($env:SESSION_TAG.Substring(1)) -ge [version]'0.1.29') {
+              Click 'Настройки'
+              $null=Find-Item 'Сводки ИИ'
+              Save-Views settings
+              Click 'Сводки ИИ'
+              $null=Find-Item 'Баланс' 'Text'
+              Save-Views budget
+            }
             Click $labels.projects
             Save-Views projects
             if ([version]($env:SESSION_TAG.Substring(1)) -ge [version]'0.1.9') {
