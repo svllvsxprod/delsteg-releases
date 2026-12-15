@@ -641,7 +641,8 @@ jobs:
             "two":"Повторите фразу","create":"Создать для команды","phrase":"Мастер-фраза","unlock":"Разблокировать",
             "lock":"Заблокировать","add":"Добавить доступ","title":"Название","save":"Сохранить в общем хранилище",
             "copySecret":"Скопировать","show":"Показать","hide":"Скрыть","wrong":"Проверьте мастер-фразу и целостность хранилища.",
-            "home":"Главная","notice":"Открыть уведомление","inbox":"Входящие","comment":"К комментарию","browser":"Открыть в браузере","exit":"Выйти"}
+            "home":"Главная","notice":"Открыть уведомление","inbox":"Входящие","comment":"К комментарию","browser":"Открыть в браузере","exit":"Выйти",
+            "settingsPage": "Настройки", "summaryTab": "Сводки ИИ", "balanceText": "Баланс", "roomsPage": "Кабинеты заказчиков", "newRoom": "*Новый кабинет*", "financePage": "Финансы", "addProject": "*Добавить проект*", "teamPage": "Команда", "teamTasks": "Активные задачи по участникам"}
           PREVIOUS: ${{ inputs.previous }}
         shell: powershell
         run: |
@@ -660,7 +661,7 @@ jobs:
               var mode=new byte[220];
               mode[68]=220;
               Buffer.BlockCopy(BitConverter.GetBytes(0x180000),0,mode,72,4);
-              foreach(var size in new[]{new[]{1600,1000},new[]{1440,900},new[]{1280,960},new[]{1280,800},new[]{1280,768}}) {
+              foreach(var size in new[]{new[]{1920,1080},new[]{1680,1050},new[]{1600,1000},new[]{1600,900},new[]{1440,900},new[]{1280,960},new[]{1280,800},new[]{1280,768}}) {
                 Buffer.BlockCopy(size,0,mode,172,8);
                 if(ChangeDisplaySettingsW(mode,2)==0 && ChangeDisplaySettingsW(mode,0)==0)return size[0];
               }
@@ -1012,20 +1013,20 @@ jobs:
             Write-Host 'Rejected invalid code, accepted synthetic credentials and resumed an authenticated session after restart'
             Save-Views home
             if ($env:SCREENS -eq 'true' -and [version]($env:SESSION_TAG.Substring(1)) -ge [version]'0.1.29') {
-              Click 'Настройки'
-              $null=Find-Item 'Сводки ИИ'
+              Click $labels.settingsPage
+              $null=Find-Item $labels.summaryTab
               Save-Views settings
-              Click 'Сводки ИИ'
-              $null=Find-Item 'Баланс' 'Text'
+              Click $labels.summaryTab
+              $null=Find-Item $labels.balanceText 'Text'
               Save-Views budget
-              Click 'Кабинеты заказчиков'
-              $null=Find-Item '*Новый кабинет*'
+              Click $labels.roomsPage
+              $null=Find-Item $labels.newRoom
               Save-Views rooms
-              Click 'Финансы'
-              $null=Find-Item '*Добавить проект*'
+              Click $labels.financePage
+              $null=Find-Item $labels.addProject
               Save-Views finance
-              Click 'Команда'
-              $null=Find-Item 'Активные задачи по участникам' 'Text'
+              Click $labels.teamPage
+              $null=Find-Item $labels.teamTasks 'Text'
               Save-Views team
             }
             Click $labels.projects
