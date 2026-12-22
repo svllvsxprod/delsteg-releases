@@ -705,7 +705,14 @@ jobs:
           if (major>0 || minor>1 || (minor===1 && patch>=19))
             task.attachments=[{id:'gallery',name:'Sample gallery.png',mime:'image/png',size:1024}];
           const other={...task,id:'other-51',projectId:'other',number:51,title:'Separate project',commentCount:0};
-          const workspace={projects:[{...project,preview:{version:'a'.repeat(64)}},{...project,id:'other',title:'Other'}],tasks:[task,other],tags:['Art']};
+          const orbit={...task};
+          if (major>0 || minor>1 || (minor===1 && patch>=37)) {
+            orbit.taskAuthor='Alexandra Taylor Longname Example';
+            orbit.assignees=['Sample','Peer'];
+            orbit.watchers=['Reviewer','Auditor'];
+            account.users.push(orbit.taskAuthor,...orbit.watchers);
+          }
+          const workspace={projects:[{...project,preview:{version:'a'.repeat(64)}},{...project,id:'other',title:'Other'}],tasks:[orbit,other],tags:['Art']};
           const notice={id:3,taskId:task.id,projectId:project.id,projectTitle:project.title,title:task.title,number:42,commentId:8,
             text:'Inspect the palette',activityText:'Cerulean sample',mention:true,author:'Peer',createdAt:task.createdAt};
           const overview={role:'employee',summary:'Two synthetic assignments',today:task.createdAt.slice(0,10),timeZone:'UTC',
@@ -807,7 +814,7 @@ jobs:
                 case '/api/tracker/inbox':mark('inbox');return send({items:[{...notice,read}],unreadCount:read?0:1});
                 case '/api/tracker/inbox/3':mark('notice');return send({item:{...notice,read}});
                 case '/api/tracker/inbox/read':read=true;mark('read');return send({});
-                case '/api/tasks/orbit-42/activity':mark('task');return send({task,activity:[{id:8,type:'comment',author:'Peer',text:notice.activityText,createdAt:task.createdAt,revision:1}]});
+                case '/api/tasks/orbit-42/activity':mark('task');return send({task:orbit,activity:[{id:8,type:'comment',author:'Peer',text:notice.activityText,createdAt:task.createdAt,revision:1}]});
                 default:return send({},404);
               }
             });
@@ -1051,6 +1058,12 @@ jobs:
             Save-Views board
             Click $task
             Require-Event task
+            if ([version]($env:SESSION_TAG.Substring(1)) -ge [version]'0.1.37') {
+              foreach ($person in 'Alexandra Taylor Longname Example','Sample','Peer','Reviewer','Auditor') {
+                $null=Find-Item $person 'Text'
+              }
+              Write-Host 'Task author, assignees and watchers found by name'
+            }
             Save-Views task
             Click $labels.copy
             if ([Windows.Forms.Clipboard]::GetText() -cne ($origins[0]+'/#tracker?task=orbit-42')) { throw 'Incorrect copied task URL' }
